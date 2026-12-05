@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import time
 
 import pytest
@@ -15,6 +16,7 @@ VID = "dQw4w9WgXcQ"
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(appmod, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(appmod, "TOKEN", "")
+    monkeypatch.setattr(appmod, "BUILTIN", {})
     return appmod.app.test_client()
 
 
@@ -58,7 +60,8 @@ def test_playlist_lifecycle(client):
     assert client.post("/playlist/update", json={"track": t["id"], "playlist_id": 9}).status_code == 404
     assert client.post("/playlist/update", json={"track": t["id"], "playlist_id": 1}).json == [t["id"]]
     assert client.post("/playlist/update", json={"track": t["id"], "playlist_id": 1}).status_code == 409
-    assert client.get("/playlist/get/1").json["tracks"] == [t]
+    assert client.get("/playlist/get/1").json["tracks"] == [
+        {**t, "downloaded": False, "size": None, "last_played": None, "added": None}]
     assert client.get("/playlist/get/abc").status_code == 400
 
     assert client.delete("/playlist/delete", json={"track": t["id"], "playlist_id": 1}).json == []
@@ -213,3 +216,147 @@ def test_fetch_video_returns_stored_track(client, monkeypatch, tmp_path):
     monkeypatch.setattr(appmod, "YouTube", boom)
     r = client.get("/fetch/video/aaaaaaaaaaa")
     assert r.status_code == 502 and "blocked" in r.json["error"]
+
+
+# --- Round 2 -----------------------------------------------------------------
+
+def write_audio(folder, track, size):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / track["name"]).write_bytes(b"x" * size)
+
+
+def set_meta(track_id, **fields):
+    tracks = appmod.load_tracks()
+    next(t for t in tracks if t["id"] == track_id).update(fields)
+    appmod.save_json("metadata.json", tracks)
+
+
+def test_builtin_config(client, monkeypatch, tmp_path):
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / "builtin_config.json").write_text(json.dumps(
+        {"google_client_id": "gid", "google_client_secret": "TOPSECRET", "spotify_client_id": ""}))
+    monkeypatch.setattr(appmod.sys, "_MEIPASS", str(cfg), raising=False)
+    builtin = appmod.load_builtin_config()
+    assert builtin["google_client_secret"] == "TOPSECRET"
+    (cfg / "builtin_config.json").write_text("{bad")
+    assert appmod.load_builtin_config() == {}
+
+    assert client.get("/oauth/youtube/start").status_code == 400  # no creds at all
+    monkeypatch.setattr(appmod, "BUILTIN", builtin)
+    r = client.get("/settings")
+    assert r.json["builtin"] == {"youtube": True, "spotify": False}
+    assert r.json["google_client_id"] == "" and "TOPSECRET" not in r.data.decode() and "gid" not in r.data.decode()
+    url = client.get("/oauth/youtube/start").json["url"]
+    assert "client_id=gid" in url and "TOPSECRET" not in url
+    assert client.get("/oauth/spotify/start").status_code == 400
+
+    # user override wins
+    r = client.post("/settings", json={"google_client_id": "mine", "google_client_secret": "mysecret"})
+    assert "TOPSECRET" not in r.data.decode() and "mysecret" not in r.data.decode()
+    assert "client_id=mine" in client.get("/oauth/youtube/start").json["url"]
+    assert appmod.oauth_creds("youtube") == {"google_client_id": "mine", "google_client_secret": "mysecret"}
+
+
+def test_played_and_ensure(client, monkeypatch, tmp_path):
+    t = add_track()
+    old = add_track(video_id=None, title="Old")
+    got = client.get("/tracks").json[0]
+    assert got["downloaded"] is False and got["size"] is None and got["last_played"] is None
+    assert client.post("/tracks/99/played").status_code == 404
+    assert client.post(f"/tracks/{t['id']}/played").json == {"ok": True}
+    assert client.get("/tracks").json[0]["last_played"].endswith("Z")
+
+    downloads = []
+
+    def fake_download(url, path, filename):
+        downloads.append((url[-11:], filename))
+        with open(os.path.join(path, filename), "wb") as f:
+            f.write(b"abc")
+
+    monkeypatch.setattr(appmod, "download_audio", fake_download)
+    monkeypatch.setattr(appmod, "search_first", lambda q: "ccccccccccc" if q == "Artist - Old" else "x")
+    r = client.post(f"/tracks/{t['id']}/ensure").json
+    assert r["downloaded"] is True and r["size"] == 3 and r["added"] and downloads == [(VID, t["name"])]
+    client.post(f"/tracks/{t['id']}/ensure")
+    assert len(downloads) == 1  # already there
+    r = client.post(f"/tracks/{old['id']}/ensure").json
+    assert r["video_id"] == "ccccccccccc" and r["downloaded"] and r["id"] == old["id"]
+
+    def fail(url, path, filename):
+        raise RuntimeError("blocked")
+    monkeypatch.setattr(appmod, "download_audio", fail)
+    third = add_track(video_id="ddddddddddd")
+    assert client.post(f"/tracks/{third['id']}/ensure").status_code == 502
+    assert client.post("/tracks/42/ensure").status_code == 404
+
+
+def test_storage_free_keeps_membership(client, tmp_path):
+    t = add_track()
+    write_audio(tmp_path / "videos", t, 10)
+    client.post("/playlist/update", json={"track": t["id"], "playlist_id": 0})
+    s = client.get("/storage").json
+    assert s["used"] == 10 and s["limit"] is None and s["total"] > 0 and s["tracks"][0]["playlists"] == [0]
+    assert client.post("/storage/free", json={"track_ids": ["x"]}).status_code == 400
+    assert client.post("/storage/free", json={"track_ids": [99]}).status_code == 404
+    s = client.post("/storage/free", json={"track_ids": [t["id"]]}).json
+    assert s["used"] == 0 and s["tracks"] == []
+    assert client.get("/playlist/get/0").json["tracks"][0]["downloaded"] is False
+    assert appmod.load_tracks()[0]["id"] == t["id"]
+
+
+def test_storage_limit_cleanup(client, monkeypatch, tmp_path):
+    mb = 1024 * 1024
+    assert client.post("/storage/limit", json={"limit": 5}).status_code == 400
+    assert client.post("/storage/limit", json={"limit": True}).status_code == 400
+    liked, recent, lru1, lru2, newer = (add_track(video_id=c * 11, title=c) for c in "abcde")
+    for t in (liked, recent, lru1, lru2, newer):
+        write_audio(tmp_path / "videos", t, 40 * mb)
+    set_meta(liked["id"], added="2020-01-01T00:00:00Z")
+    set_meta(recent["id"], added="2020-01-01T00:00:00Z", last_played="2024-06-01T00:00:00Z")
+    set_meta(lru1["id"], added="2021-01-01T00:00:00Z")
+    set_meta(lru2["id"], added="2022-01-01T00:00:00Z", last_played="2023-01-01T00:00:00Z")
+    set_meta(newer["id"], added="2024-01-01T00:00:00Z")
+    client.post("/playlist/update", json={"track": liked["id"], "playlist_id": 0})
+
+    s = client.post("/storage/limit", json={"limit": 120 * mb}).json  # 200MB used -> drop 2 LRU
+    assert s["limit"] == 120 * mb and s["used"] == 120 * mb
+    assert {t["id"] for t in s["tracks"]} == {liked["id"], recent["id"], newer["id"]}
+
+    # a fresh download is protected even though it is the "oldest"
+    fresh = add_track(video_id="fffffffffff", title="f")
+    set_meta(fresh["id"], added="2000-01-01T00:00:00Z")
+    write_audio(tmp_path / "videos", fresh, 40 * mb)
+    appmod.cleanup_storage(fresh["name"])
+    kept = {t["id"] for t in client.get("/storage").json["tracks"]}
+    assert kept == {liked["id"], recent["id"], fresh["id"]}  # 'newer' was the only candidate left
+    s = client.post("/storage/limit", json={"limit": None}).json
+    assert s["limit"] is None
+
+
+def test_storage_move(client, tmp_path):
+    t = add_track()
+    write_audio(tmp_path / "videos", t, 5)
+    cur = str(tmp_path / "videos")
+    for bad in ["relative/dir", "", 5, os.path.join(cur, "sub"), str(tmp_path)]:
+        assert client.post("/storage/move", json={"path": bad}).status_code == 400, bad
+    dest = tmp_path / "elsewhere" / "music"
+    s = client.post("/storage/move", json={"path": str(dest)}).json
+    assert os.path.normcase(s["audio_dir"]) == os.path.normcase(os.path.realpath(dest))
+    assert s["used"] == 5 and (dest / t["name"]).exists() and not (tmp_path / "videos" / t["name"]).exists()
+    assert client.get(f"/audio/{t['name']}").data == b"xxxxx"
+    assert client.get("/tracks").json[0]["downloaded"] is True
+
+
+def test_reorder(client):
+    client.post("/playlist/create", json={"name": "P"})
+    ids = [add_track(video_id=c * 11)["id"] for c in "abc"]
+    for i in ids:
+        client.post("/playlist/update", json={"track": i, "playlist_id": 1})
+        client.post("/playlist/update", json={"track": i, "playlist_id": 0})
+    assert client.post("/playlist/reorder", json={"playlist_id": 1, "tracks": [3, 1, 2]}).json == [3, 1, 2]
+    assert [t["id"] for t in client.get("/playlist/get/1").json["tracks"]] == [3, 1, 2]
+    assert client.post("/playlist/reorder", json={"playlist_id": 0, "tracks": [2, 3, 1]}).json == [2, 3, 1]
+    for bad in ([1, 2], [1, 2, 2], [1, 2, 3, 4], [1, 2, 9], "x", [1, 2, "3"]):
+        assert client.post("/playlist/reorder", json={"playlist_id": 1, "tracks": bad}).status_code == 400, bad
+    assert client.post("/playlist/reorder", json={"playlist_id": 9, "tracks": []}).status_code == 404

@@ -6,10 +6,13 @@ import json
 import os
 import re
 import secrets
+import shutil
 import string
 import sys
+import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 
 from flask import Flask, jsonify, request, send_file, send_from_directory
 from flask_cors import CORS
@@ -30,6 +33,23 @@ AUDIO_NAME_RE = re.compile(r"^[0-9a-f]{64}\.m4a$")
 ICON_NAME_RE = re.compile(r"^[0-9]+-[A-Za-z0-9]+\.(png|jpg|webp|gif)$")
 MAX_ICON_BYTES = 5 * 1024 * 1024
 SERVICES = ("youtube", "spotify")
+MIN_STORAGE_LIMIT = 100 * 1024 * 1024
+
+
+def load_builtin_config():
+    """OAuth app credentials bundled at build time (never logged or returned by the API)."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    try:
+        with open(os.path.join(base, "builtin_config.json"), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v.strip() for k, v in data.items() if isinstance(v, str)}
+
+
+BUILTIN = load_builtin_config()
 
 LOCK = threading.RLock()  # guards every read-modify-write of the JSON files
 JOBS = {}  # import job id -> status dict
@@ -118,6 +138,37 @@ def next_id(items):
     return max((i["id"] for i in items), default=0) + 1
 
 
+def find_track(tracks, track_id):
+    for t in tracks:
+        if t["id"] == track_id:
+            return t
+    raise ApiError(404, f"Track {track_id} not found")
+
+
+def now_iso(ts=None):
+    dt = datetime.fromtimestamp(ts, timezone.utc) if ts is not None else datetime.now(timezone.utc)
+    return dt.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def audio_dir():
+    return load_json("settings.json", {}).get("audio_dir") or data_path("videos")
+
+
+def track_view(t, folder):
+    """Track as returned by the API: stored fields + computed download state."""
+    try:
+        st = os.stat(os.path.join(folder, t["name"]))
+    except OSError:
+        st = None
+    return {**t, "downloaded": st is not None, "size": st.st_size if st else None,
+            "last_played": t.get("last_played"), "added": t.get("added") or (now_iso(st.st_mtime) if st else None)}
+
+
+def track_views(tracks):
+    folder = audio_dir()
+    return [track_view(t, folder) for t in tracks]
+
+
 # --- Input helpers -----------------------------------------------------------
 
 def as_int(value, field):
@@ -177,31 +228,40 @@ def download_audio(video_url, output_path, filename):
     os.replace(os.path.join(output_path, tmp), os.path.join(output_path, filename))
 
 
-def ensure_track(video_id):
-    """Download the video's audio if needed and return its stored Track."""
+def download_to(video_id, folder, name):
     try:
-        info = video_info(YouTube(watch_url(video_id)))
-        name = hash_json(info) + ".m4a"
-        videos_dir = data_path("videos")
-        if not os.path.exists(os.path.join(videos_dir, name)):
-            os.makedirs(videos_dir, exist_ok=True)
-            download_audio(watch_url(video_id), videos_dir, name)
+        os.makedirs(folder, exist_ok=True)
+        download_audio(watch_url(video_id), folder, name)
     except RemoteError:
         raise
     except Exception as e:
         raise RemoteError(f"Could not fetch video {video_id}: {e}") from e
 
+
+def ensure_track(video_id):
+    """Download the video's audio if needed and return its stored Track."""
+    try:
+        info = video_info(YouTube(watch_url(video_id)))
+    except Exception as e:
+        raise RemoteError(f"Could not fetch video {video_id}: {e}") from e
+    name = hash_json(info) + ".m4a"
+    folder = audio_dir()
+    downloaded = not os.path.exists(os.path.join(folder, name))
+    if downloaded:
+        download_to(video_id, folder, name)
+
     with LOCK:
         tracks = load_tracks()
         track = next((t for t in tracks if t["name"] == name), None)
         if track is None:
-            track = {"id": next_id(tracks), "name": name, **info}
+            track = {"id": next_id(tracks), "name": name, **info, "added": now_iso()}
             tracks.append(track)
-        elif track.get("video_id") == video_id:
-            return track
-        track["video_id"] = video_id
-        save_json("metadata.json", tracks)
-        return track
+        if track.get("video_id") != video_id:
+            track["video_id"] = video_id
+            save_json("metadata.json", tracks)
+    if downloaded:
+        cleanup_storage(name)
+    return track
 
 
 def search_first(query):
@@ -237,7 +297,33 @@ def health():
 
 @app.get("/tracks")
 def get_tracks():
-    return jsonify(load_tracks())
+    return jsonify(track_views(load_tracks()))
+
+
+@app.post("/tracks/<int:track_id>/played")
+def track_played(track_id):
+    with LOCK:
+        tracks = load_tracks()
+        find_track(tracks, track_id)["last_played"] = now_iso()
+        save_json("metadata.json", tracks)
+    return jsonify({"ok": True})
+
+
+@app.post("/tracks/<int:track_id>/ensure")
+def track_ensure(track_id):
+    """Re-download a track's audio if it was freed or lost; keeps its id, name and playlists."""
+    track = find_track(load_tracks(), track_id)
+    folder = audio_dir()
+    if not os.path.exists(os.path.join(folder, track["name"])):
+        video_id = track.get("video_id") or search_first(importers.query_of(track.get("author"), track["title"]))
+        download_to(video_id, folder, track["name"])
+        if not track.get("video_id"):
+            with LOCK:
+                tracks = load_tracks()
+                find_track(tracks, track_id)["video_id"] = video_id
+                save_json("metadata.json", tracks)
+        cleanup_storage(track["name"])
+    return jsonify(track_view(find_track(load_tracks(), track_id), folder))
 
 
 @app.get("/search")
@@ -250,7 +336,7 @@ def search_video():
         found = [(v, hash_json(video_info(v)) + ".m4a") for v in videos]
     except Exception as e:
         raise RemoteError(f"YouTube search failed: {e}") from e
-    by_name = {t["name"]: t for t in load_tracks()}
+    by_name = {t["name"]: t for t in track_views(load_tracks())}
     liked = set(find_playlist(load_playlists(), 0)["tracks"])
     res = []
     for index, (video, name) in enumerate(found, start=1):
@@ -266,7 +352,7 @@ def search_video():
 @app.get("/fetch/video/<video_id>")
 def fetch_video(video_id):
     check_video_id(video_id)
-    return jsonify(ensure_track(video_id))
+    return jsonify(track_views([ensure_track(video_id)])[0])
 
 
 @app.post("/fetch_dl/video/<video_id>")
@@ -282,14 +368,14 @@ def fetch_dl_video(video_id):
             raise ApiError(409, "Track is already in this playlist")
         p["tracks"].append(track["id"])
         save_json("playlists.json", playlists)
-    return jsonify(track)
+    return jsonify(track_views([track])[0])
 
 
 @app.get("/audio/<name>")
 def audio(name):
     if not AUDIO_NAME_RE.match(name):
         raise ApiError(400, "Invalid audio name")
-    return send_from_directory(data_path("videos"), name, mimetype="audio/mp4", conditional=True)
+    return send_from_directory(audio_dir(), name, mimetype="audio/mp4", conditional=True)
 
 
 # --- Playlists ---------------------------------------------------------------
@@ -302,7 +388,7 @@ def get_playlists():
 @app.get("/playlist/get/<playlist_id>")
 def get_playlist(playlist_id):
     p = find_playlist(load_playlists(), as_int(playlist_id, "playlist_id"))
-    by_id = {t["id"]: t for t in load_tracks()}
+    by_id = {t["id"]: t for t in track_views(load_tracks())}
     return jsonify({**p, "tracks": [by_id[i] for i in p["tracks"] if i in by_id]})
 
 
@@ -349,6 +435,27 @@ def update_playlist():
 @app.delete("/playlist/delete")
 def delete_track_from_playlist():
     return edit_playlist_tracks(add=False)
+
+
+def int_list(value, field):
+    if not isinstance(value, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in value):
+        raise ApiError(400, f"'{field}' must be a list of integers")
+    return value
+
+
+@app.post("/playlist/reorder")
+def reorder_playlist():
+    data = body()
+    playlist_id = as_int(data.get("playlist_id"), "playlist_id")
+    order = int_list(data.get("tracks"), "tracks")
+    with LOCK:
+        playlists = load_playlists()
+        p = find_playlist(playlists, playlist_id)
+        if sorted(order) != sorted(p["tracks"]):
+            raise ApiError(400, "'tracks' must be a reordering of the playlist's current tracks")
+        p["tracks"] = order
+        save_json("playlists.json", playlists)
+        return jsonify(order)
 
 
 @app.post("/playlist/rename")
@@ -438,6 +545,132 @@ def icon_file(file):
     if not ICON_NAME_RE.match(file):
         raise ApiError(400, "Invalid icon name")
     return send_from_directory(data_path("icons"), file)
+
+
+# --- Downloads storage -------------------------------------------------------
+
+def storage_view():
+    folder = audio_dir()
+    try:
+        os.makedirs(folder, exist_ok=True)
+        total, _, free = shutil.disk_usage(folder)
+    except OSError:  # e.g. unplugged drive: still show the page so the user can move the folder
+        free = total = 0
+    member = {}
+    for p in load_playlists():
+        for tid in p["tracks"]:
+            member.setdefault(tid, []).append(p["id"])
+    tracks = [{**v, "playlists": member.get(v["id"], [])}
+              for v in (track_view(t, folder) for t in load_tracks()) if v["downloaded"]]
+    return jsonify({"used": sum(t["size"] for t in tracks), "free": free, "total": total,
+                    "limit": load_json("settings.json", {}).get("storage_limit"), "audio_dir": folder,
+                    "tracks": tracks})
+
+
+def cleanup_storage(just_downloaded=None):
+    """Free least recently used audio until under the limit (Liked Songs, last played and new track kept)."""
+    with LOCK:
+        limit = load_json("settings.json", {}).get("storage_limit")
+        if not limit:
+            return
+        folder = audio_dir()
+        tracks = load_tracks()
+        liked = set(find_playlist(load_playlists(), 0)["tracks"])
+        played = [t for t in tracks if t.get("last_played")]
+        last = max(played, key=lambda t: t["last_played"])["id"] if played else None
+        views = [v for v in (track_view(t, folder) for t in tracks) if v["downloaded"]]
+        used = sum(v["size"] for v in views)
+        candidates = sorted((v for v in views if v["id"] not in liked and v["id"] != last
+                             and v["name"] != just_downloaded), key=lambda v: v["last_played"] or v["added"] or "")
+        for v in candidates:
+            if used <= limit:
+                break
+            try:
+                os.remove(os.path.join(folder, v["name"]))
+            except OSError:  # e.g. file being played on Windows: try the next one
+                continue
+            used -= v["size"]
+
+
+@app.get("/storage")
+def get_storage():
+    return storage_view()
+
+
+@app.post("/storage/free")
+def storage_free():
+    ids = int_list(body().get("track_ids"), "track_ids")
+    with LOCK:
+        tracks = load_tracks()
+        folder = audio_dir()
+        for name in [find_track(tracks, i)["name"] for i in ids]:
+            try:
+                os.remove(os.path.join(folder, name))
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                raise ApiError(409, f"Could not delete a file (is it playing?): {e.strerror}") from e
+    return storage_view()
+
+
+@app.post("/storage/limit")
+def storage_limit():
+    limit = body().get("limit")
+    if limit is not None:
+        limit = as_int(limit, "limit")
+        if limit < MIN_STORAGE_LIMIT:
+            raise ApiError(400, "Storage limit must be at least 100 MB")
+    with LOCK:
+        s = load_json("settings.json", {})
+        s["storage_limit"] = limit
+        save_json("settings.json", s)
+    cleanup_storage()
+    return storage_view()
+
+
+def is_within(path, parent):
+    try:
+        return os.path.commonpath([os.path.normcase(path), os.path.normcase(parent)]) == os.path.normcase(parent)
+    except ValueError:  # different drives
+        return False
+
+
+@app.post("/storage/move")
+def storage_move():
+    path = body().get("path")
+    if not isinstance(path, str) or not path.strip() or not os.path.isabs(path.strip()):
+        raise ApiError(400, "'path' must be an absolute folder path")
+    new = os.path.realpath(path.strip())
+    with LOCK:
+        old = os.path.realpath(audio_dir())
+        if is_within(new, old) or is_within(old, new):
+            raise ApiError(400, "The new folder must not be inside the current one, or contain it")
+        try:
+            os.makedirs(new, exist_ok=True)
+            with tempfile.TemporaryFile(dir=new):
+                pass
+        except OSError as e:
+            raise ApiError(400, f"Folder is not writable: {e.strerror}") from e
+        names = [n for n in os.listdir(old) if AUDIO_NAME_RE.match(n)] if os.path.isdir(old) else []
+        moved = []
+        try:
+            for n in names:
+                if os.path.exists(os.path.join(new, n)):  # same name = same audio
+                    os.remove(os.path.join(old, n))
+                else:
+                    shutil.move(os.path.join(old, n), os.path.join(new, n))  # copies across drives
+                    moved.append(n)
+        except OSError as e:
+            for n in moved:  # put things back so the library stays consistent
+                try:
+                    shutil.move(os.path.join(new, n), os.path.join(old, n))
+                except OSError:
+                    pass
+            raise ApiError(400, f"Could not move the audio files: {e.strerror or e}") from e
+        s = load_json("settings.json", {})
+        s["audio_dir"] = new
+        save_json("settings.json", s)
+    return storage_view()
 
 
 # --- Export ------------------------------------------------------------------
@@ -570,6 +803,17 @@ def import_status(job_id):
 SETTING_KEYS = ("google_client_id", "google_client_secret", "spotify_client_id")
 
 
+def creds_from(source, service):
+    p = oauth.PROVIDERS[service]
+    return {k: source.get(k) or "" for k in (p["client_id"], p["client_secret"]) if k}
+
+
+def oauth_creds(service):
+    """The user's own app credentials when they set a client id for the service, else the built-in ones."""
+    user = load_json("settings.json", {})
+    return creds_from(user if user.get(oauth.PROVIDERS[service]["client_id"]) else BUILTIN, service)
+
+
 def settings_view():
     s, tokens = load_json("settings.json", {}), load_json("oauth.json", {})
     return jsonify({
@@ -577,6 +821,7 @@ def settings_view():
         "google_client_secret_set": bool(s.get("google_client_secret")),
         "spotify_client_id": s.get("spotify_client_id", ""),
         "connected": {svc: svc in tokens for svc in SERVICES},
+        "builtin": {svc: all(creds_from(BUILTIN, svc).values()) for svc in SERVICES},
     })
 
 
@@ -611,7 +856,7 @@ def access_token(service):
             return tok["access_token"]
         if not tok.get("refresh_token"):
             return None
-        tokens[service] = oauth.refresh(service, load_json("settings.json", {}), tok["refresh_token"])
+        tokens[service] = oauth.refresh(service, oauth_creds(service), tok["refresh_token"])
         save_json("oauth.json", tokens)
         return tokens[service]["access_token"]
 
@@ -624,9 +869,9 @@ def check_service(service):
 @app.get("/oauth/<service>/start")
 def oauth_start(service):
     check_service(service)
-    p, s = oauth.PROVIDERS[service], load_json("settings.json", {})
-    if not s.get(p["client_id"]) or (p["client_secret"] and not s.get(p["client_secret"])):
-        raise ApiError(400, f"Set the {service} client credentials in settings first")
+    s = oauth_creds(service)
+    if not all(s.values()):
+        raise ApiError(400, f"No {service} app credentials: set them in settings first")
     now = time.time()
     for state in [k for k, v in OAUTH_PENDING.items() if now - v[2] > 600]:
         OAUTH_PENDING.pop(state, None)
@@ -651,7 +896,7 @@ def oauth_callback(service):
     if "code" not in request.args:
         return oauth_page(f"Login cancelled: {request.args.get('error', 'no code returned')}", 400)
     try:
-        tok = oauth.exchange_code(service, load_json("settings.json", {}), PORT, request.args["code"], pending[1])
+        tok = oauth.exchange_code(service, oauth_creds(service), PORT, request.args["code"], pending[1])
     except RemoteError as e:
         return oauth_page(f"Login failed: {e}", 502)
     with LOCK:
