@@ -1,5 +1,7 @@
 # spotifree
 
+Docs: [User guide](GUIDE.md) · [Setup](SETUP.md) · [Work done & what's missing](WORK_DONE.md)
+
 ## Requirements
 - Node.js 22.12+ (LTS recommended)
 - Python 3.13
