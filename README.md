@@ -1,6 +1,6 @@
 # spotifree
 
-Docs: [User guide](GUIDE.md) · [Setup](SETUP.md) · [Work done & what's missing](WORK_DONE.md)
+Docs: [User guide](docs/GUIDE.md) · [Setup](docs/SETUP.md) · [Work done & what's missing](docs/WORK_DONE.md)
 
 ## Requirements
 - Node.js 22.12+ (LTS recommended)
