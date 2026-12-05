@@ -36,6 +36,7 @@ JOBS = {}  # import job id -> status dict
 OAUTH_PENDING = {}  # state -> (service, pkce verifier, created_at)
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # icons are capped at 5MB; also bounds import bodies
 CORS(app, origins=["null", "file://", "http://localhost:5173", "http://127.0.0.1:5173"],
      allow_headers=["X-Spotifree-Token", "Content-Type"], expose_headers=["Content-Disposition"])
 
