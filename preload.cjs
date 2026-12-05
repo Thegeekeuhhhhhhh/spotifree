@@ -6,4 +6,5 @@ contextBridge.exposeInMainWorld('spotifree', {
   apiBase,
   token,
   openExternal: (url) => ipcRenderer.invoke('spotifree:open-external', url),
+  chooseFolder: () => ipcRenderer.invoke('spotifree:choose-folder'),
 });

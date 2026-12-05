@@ -12,9 +12,29 @@ permissions:
   contents: read
 
 jobs:
-  build-windows:
-    name: Build Windows Executable
-    runs-on: windows-latest
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+            files: release/*.exe
+          - name: linux
+            os: ubuntu-latest
+            test: true
+            files: |
+              release/*.AppImage
+              release/*.deb
+          - name: macos-arm64
+            os: macos-latest
+            files: release/*.dmg
+          # last Intel macOS image on GitHub-hosted runners
+          - name: macos-x64
+            os: macos-15-intel
+            files: release/*.dmg
 
     steps:
     - uses: actions/checkout@v7
@@ -40,38 +60,52 @@ jobs:
       run: npm ci
 
     - name: Lint
+      if: matrix.test
       run: npm run lint
 
     - name: Backend tests
+      if: matrix.test
       run: python -m pytest backend -q
 
-    - name: Build Windows executable
+    # Builds for the runner's own arch (macos-latest = arm64, macos-15-intel = x64).
+    - name: Build app
       run: npm run ci-build
+      env:
+        SPOTIFREE_GOOGLE_CLIENT_ID: ${{ secrets.SPOTIFREE_GOOGLE_CLIENT_ID }}
+        SPOTIFREE_GOOGLE_CLIENT_SECRET: ${{ secrets.SPOTIFREE_GOOGLE_CLIENT_SECRET }}
+        SPOTIFREE_SPOTIFY_CLIENT_ID: ${{ secrets.SPOTIFREE_SPOTIFY_CLIENT_ID }}
+        CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
-    - name: Upload Windows Executable as Artifact
+    - name: Upload artifacts
       uses: actions/upload-artifact@v7
       with:
-        name: spotifree-executable
-        path: release/*.exe
+        name: spotifree-${{ matrix.name }}
+        path: ${{ matrix.files }}
         if-no-files-found: error
 
   release:
-    name: Create GitHub Release
+    name: Attach builds to the GitHub Release
     runs-on: ubuntu-latest
-    needs: build-windows
+    needs: build
     if: github.event_name == 'release' && github.event.action == 'created'
     permissions:
       contents: write
 
     steps:
-    - name: Download Windows Executable
+    - name: Download all builds
       uses: actions/download-artifact@v8
       with:
-        name: spotifree-executable
+        pattern: spotifree-*
         path: release
+        merge-multiple: true
 
-    - name: Upload Windows Executable to Release
+    - name: Upload builds to the Release
       uses: softprops/action-gh-release@v3
       with:
-        files: release/*.exe
+        files: |
+          release/*.exe
+          release/*.AppImage
+          release/*.deb
+          release/*.dmg
+        fail_on_unmatched_files: true
         token: ${{ secrets.GITHUB_TOKEN }}

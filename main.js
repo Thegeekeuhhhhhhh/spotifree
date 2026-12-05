@@ -93,6 +93,7 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1600,
     height: 1000,
+    icon: path.join(__dirname, 'build', 'icon.png'),
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -117,6 +118,10 @@ ipcMain.on('spotifree:get-config', (e) => {
 ipcMain.handle('spotifree:open-external', (_e, url) => {
   if (typeof url !== 'string' || !isAllowedExternal(url)) throw new Error('URL not allowed');
   return shell.openExternal(url);
+});
+ipcMain.handle('spotifree:choose-folder', async () => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
+  return canceled || !filePaths.length ? null : filePaths[0];
 });
 
 if (!app.requestSingleInstanceLock()) {

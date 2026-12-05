@@ -1,6 +1,12 @@
 {
   "name": "spotifree",
   "version": "1.0.0",
+  "description": "Free desktop music player: import playlists from YouTube, Spotify and Deezer and listen offline.",
+  "author": {
+    "name": "Thegeekeuhhhhhhh"
+  },
+  "homepage": "https://github.com/Thegeekeuhhhhhhh/spotifree",
+  "license": "MIT",
   "type": "module",
   "main": "main.js",
   "repository": {
@@ -14,9 +20,10 @@
     "preview": "vite preview",
     "start": "electron .",
     "electron:dev": "npm run build && npm start",
-    "build:backend": "python -m PyInstaller --noconfirm --onefile --name spotifree-backend --collect-data pytubefix --distpath backend/dist --workpath backend/build --specpath backend/build backend/app.py",
+    "build:backend": "node scripts/write-builtin-config.mjs && python -m PyInstaller --noconfirm --onefile --name spotifree-backend --collect-data pytubefix --add-data ../builtin_config.json:. --distpath backend/dist --workpath backend/build --specpath backend/build backend/app.py",
     "electron:build": "npm run build && npm run build:backend && electron-builder --publish never",
-    "ci-build": "npm run electron:build"
+    "ci-build": "npm run electron:build",
+    "icons": "electron scripts/make-icons.mjs"
   },
   "build": {
     "appId": "com.spotifree.desktop",
@@ -25,25 +32,35 @@
     "files": [
       "main.js",
       "preload.cjs",
-      "dist/**/*"
+      "dist/**/*",
+      "build/icon.png"
     ],
     "directories": {
-      "output": "release"
+      "output": "release",
+      "buildResources": "build"
     },
     "win": {
       "target": [
         "nsis",
         "portable"
-      ]
+      ],
+      "icon": "build/icon.png"
     },
     "mac": {
-      "target": "dmg"
+      "target": "dmg",
+      "icon": "build/icon.png",
+      "category": "public.app-category.music",
+      "identity": null
     },
     "linux": {
       "target": [
         "AppImage",
         "deb"
-      ]
+      ],
+      "icon": "build/icons",
+      "category": "Audio",
+      "maintainer": "Thegeekeuhhhhhhh",
+      "synopsis": "Free desktop music player"
     },
     "extraResources": [
       {
