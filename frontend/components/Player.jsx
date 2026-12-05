@@ -1,13 +1,13 @@
 import { use } from "react";
 import { formatTime } from "../utils/helpers";
-import { Play, Pause, SkipBack, SkipForward, Volume2, VolumeX, Heart, Shuffle, Repeat } from 'lucide-react';
+import { Play, Pause, SkipBack, SkipForward, Volume2, VolumeX, Heart, Shuffle, Repeat, ListMusic } from 'lucide-react';
 import { AppContext } from "../utils/context";
 import { iconButton } from "../utils/styles";
 import Cover from "./Cover";
 
 const repeatLabels = ['Repeat: off', 'Repeat: all', 'Repeat: one'];
 
-const Player = ({ progress, duration, onSeek, volume, setVolume, isMuted, setIsMuted, repeatMode, setRepeatMode, isShuffle, setIsShuffle, onPrevious, onNext, onTogglePlay }) => {
+const Player = ({ progress, duration, onSeek, volume, setVolume, isMuted, setIsMuted, repeatMode, setRepeatMode, isShuffle, setIsShuffle, queueOpen, onToggleQueue, onPrevious, onNext, onTogglePlay }) => {
   const { currentTrack, isPlaying, likedTracks, toggleLike, notify } = use(AppContext);
   const isLiked = likedTracks.includes(currentTrack?.id);
   const muted = isMuted || volume === 0;
@@ -117,6 +117,14 @@ const Player = ({ progress, duration, onSeek, volume, setVolume, isMuted, setIsM
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '8px', marginTop: '8px' }}>
+        <button
+          aria-label="Queue"
+          aria-pressed={queueOpen}
+          onClick={onToggleQueue}
+          style={{ background: 'none', border: 'none', cursor: 'pointer', color: queueOpen ? '#1db954' : '#b3b3b3', padding: 0, marginRight: '8px' }}
+        >
+            <ListMusic size={20} />
+        </button>
         <button aria-label={muted ? 'Unmute' : 'Mute'} onClick={() => setIsMuted(!isMuted)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#b3b3b3', padding: 0 }}>
             {muted ? <VolumeX size={20} /> : <Volume2 size={20} />}
         </button>

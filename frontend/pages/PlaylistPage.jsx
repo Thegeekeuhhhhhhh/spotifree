@@ -41,10 +41,20 @@ const RenameModal = ({ playlist, onClose, onDone }) => {
   );
 };
 
-const PlaylistPage = ({ playlist, onChanged, onDeleted }) => {
+const PlaylistPage = ({ playlist, onChanged, onDeleted, onReorder }) => {
   const { notify } = use(AppContext);
   const [modal, setModal] = useState(null); // 'rename' | 'delete' | null
   const fileRef = useRef(null);
+  const dragFrom = useRef(null); // index of the row being dragged
+  const [dropAt, setDropAt] = useState(null); // index the dragged row would be inserted before
+  const ids = playlist.tracks?.map(t => t.id) ?? [];
+
+  // `to` is an insertion index in the current list.
+  const moveRow = (from, to) => {
+    const order = ids.toSpliced(from, 1);
+    order.splice(from < to ? to - 1 : to, 0, ids[from]);
+    if (order.some((id, i) => id !== ids[i])) onReorder(order);
+  };
   const isLiked = playlist.id === 0;
   const count = playlist.tracks?.length ?? 0;
 
@@ -123,8 +133,38 @@ const PlaylistPage = ({ playlist, onChanged, onDeleted }) => {
       </div>
       <div style={{ flex: 1, overflowY: 'auto', padding: '0 24px' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          {playlist.tracks?.map(track => (
-            <TrackItem key={track.id} track={track} list={playlist.tracks} playlistId={playlist.id} />
+          {playlist.tracks?.map((track, i) => (
+            // Whole-row drag reorders here; the same drag still adds to a sidebar playlist (TrackItem sets the payload).
+            <div
+              key={track.id}
+              onDragStart={() => { dragFrom.current = i; }}
+              onDragEnd={() => { dragFrom.current = null; setDropAt(null); }}
+              onDragOver={(e) => {
+                if (dragFrom.current === null) return;
+                e.preventDefault();
+                const r = e.currentTarget.getBoundingClientRect();
+                setDropAt(e.clientY > r.top + r.height / 2 ? i + 1 : i);
+              }}
+              onDrop={(e) => {
+                if (dragFrom.current === null || dropAt === null) return;
+                e.preventDefault();
+                moveRow(dragFrom.current, dropAt);
+                setDropAt(null);
+              }}
+              style={{
+                borderRadius: '8px',
+                boxShadow: dropAt === i ? '0 -2px 0 #1db954' : dropAt === i + 1 && i === ids.length - 1 ? '0 2px 0 #1db954' : 'none',
+              }}
+            >
+              <TrackItem
+                track={track}
+                list={playlist.tracks}
+                listName={playlist.name}
+                playlistId={playlist.id}
+                onMoveUp={i > 0 ? () => moveRow(i, i - 1) : undefined}
+                onMoveDown={i < ids.length - 1 ? () => moveRow(i, i + 2) : undefined}
+              />
+            </div>
           ))}
         </div>
       </div>

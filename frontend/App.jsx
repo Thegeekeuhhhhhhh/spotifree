@@ -8,14 +8,17 @@ import Modal from './components/Modal';
 import Library from './pages/Library';
 import PlaylistPage from './pages/PlaylistPage';
 import Settings from './pages/Settings';
+import Downloads from './pages/Downloads';
+import QueuePanel from './components/QueuePanel';
 import { Route } from './utils/Router';
 import CircularLoader from './utils/CircularLoader';
 import { api, mediaUrl } from './utils/api';
 import { AppContext } from './utils/context';
-import { nextIndex, prevIndex } from './utils/queue';
+import * as Q from './utils/queue';
 import { inputStyle, primaryButton, secondaryButton } from './utils/styles';
 
 const videoId = (track) => track.video_id || track.url?.match(/[?&]v=([^&]+)/)?.[1];
+const QUEUE_KEY = 'spotifree.queue.v1';
 
 function App() {
   const [currentPath, setCurrentPath] = useState('/');
@@ -35,14 +38,16 @@ function App() {
   // Playback
   const audioRef = useRef(null);
   const historyRef = useRef([]); // previously played tracks, popped by "Previous"
-  const [trackList, setTrackList] = useState([]); // current queue
-  const [currentTrack, setCurrentTrack] = useState(null);
+  const retriedRef = useRef(null); // track id whose missing audio was re-downloaded once after a playback error
+  // Restored paused, at the start of the current track.
+  const [queue, setQueue] = useState(() => Q.restore(localStorage.getItem(QUEUE_KEY)));
+  const [queueOpen, setQueueOpen] = useState(false);
+  const currentTrack = queue.current;
   const [isPlaying, setIsPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
-  const [duration, setDuration] = useState(0);
+  const [duration, setDuration] = useState(() => queue.current?.length || 0);
   const [volume, setVolume] = useState(10);
   const [isMuted, setIsMuted] = useState(false);
-  const [isShuffle, setIsShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState(0); // 0 off (wraps around), 1 repeat all, 2 repeat one
 
   const likedTracks = playlists.find(p => p.id === 0)?.tracks ?? [];
@@ -95,17 +100,21 @@ function App() {
     }
   };
 
-  // Search results that are not downloaded yet have a negative id; swap them for the stored track.
+  // Swap a track for its downloaded copy everywhere it is shown (search results have a negative id until stored).
   const replaceTrack = (old, track) => {
     const swap = list => list.map(t => (t.id === old.id ? track : t));
     setResults(swap);
-    setTrackList(swap);
+    setTracks(swap);
+    setSelectedPlaylist(p => p && { ...p, tracks: swap(p.tracks ?? []) });
+    setQueue(q => Q.replaceTrack(q, old.id, track));
   };
 
+  // Downloads the track first if needed: new search results, or stored tracks whose audio was freed.
   const resolve = async (track) => {
-    if (track.id > 0) return track;
-    const stored = await api(`/fetch/video/${videoId(track)}`);
-    replaceTrack(track, stored);
+    let stored = track;
+    if (track.id < 0) stored = await api(`/fetch/video/${videoId(track)}`);
+    else if (track.downloaded === false) stored = await api(`/tracks/${track.id}/ensure`, { method: 'POST' });
+    if (stored !== track) replaceTrack(track, stored);
     return stored;
   };
 
@@ -125,8 +134,13 @@ function App() {
 
   const toggleLike = (track) => (likedTracks.includes(track.id) ? removeFromPlaylist(track, 0) : addToPlaylist(track, 0));
 
-  const startTrack = async (track, fromHistory = false) => {
-    const t = await resolve(track);
+  // Applies `step` (a pure queue function) and plays the resulting current track.
+  // `step` is re-applied to the latest queue after the download, so queue edits made meanwhile are kept.
+  const playStep = async (step, fromHistory = false) => {
+    const target = step(queue).current;
+    if (!target) return;
+    const t = await resolve(target);
+    setQueue(q => Q.replaceTrack(step(q), target.id, t));
     const audio = audioRef.current;
     if (t.id === currentTrack?.id) {
       audio.currentTime = 0;
@@ -135,26 +149,22 @@ function App() {
       return;
     }
     if (currentTrack && !fromHistory) historyRef.current.push(currentTrack);
-    setCurrentTrack(t);
     setProgress(0);
     setDuration(t.length || 0);
     setIsPlaying(true);
+    api(`/tracks/${t.id}/played`, { method: 'POST' }).catch(() => {});
   };
 
-  const playFrom = async (track, list) => {
+  // Playing from a list makes that list the queue context ("Next up from <listName>").
+  const playFrom = async (track, list, listName) => {
     if (track.id === currentTrack?.id) {
       setIsPlaying(!isPlaying);
       return;
     }
-    setTrackList(list);
-    await startTrack(track);
+    await playStep(q => Q.playContext(q, list, list.findIndex(t => t.id === track.id), listName));
   };
 
-  const handleNext = () => {
-    const i = trackList.findIndex(t => t.id === currentTrack?.id);
-    const j = nextIndex(trackList.length, i, isShuffle);
-    if (j >= 0) startTrack(trackList[j]).catch(e => notify(e.message));
-  };
+  const handleNext = () => playStep(Q.next).catch(e => notify(e.message));
 
   const handlePrevious = () => {
     const audio = audioRef.current;
@@ -163,12 +173,26 @@ function App() {
       return;
     }
     const previous = historyRef.current.pop();
-    if (previous) {
-      startTrack(previous, true).catch(e => notify(e.message));
-      return;
+    playStep(previous ? q => Q.jumpTo(q, previous) : Q.prev, true).catch(e => notify(e.message));
+  };
+
+  // The audio file may have been freed by the storage limit since the list was loaded: download it again once.
+  const handleAudioError = async () => {
+    const t = currentTrack;
+    // Paused (e.g. queue restored at startup): don't re-download a freed song until the user presses play.
+    if (!t || !isPlaying) return;
+    if (t.id > 0 && retriedRef.current !== t.id) {
+      retriedRef.current = t.id;
+      try {
+        replaceTrack(t, await api(`/tracks/${t.id}/ensure`, { method: 'POST' }));
+        audioRef.current.load();
+        return;
+      } catch {
+        // fall through to the error message
+      }
     }
-    const j = prevIndex(trackList.length, trackList.findIndex(t => t.id === currentTrack?.id));
-    if (j >= 0) startTrack(trackList[j], true).catch(e => notify(e.message));
+    setIsPlaying(false);
+    notify(`Cannot play "${t.title}"`);
   };
 
   const handleEnded = () => {
@@ -192,9 +216,14 @@ function App() {
   // The <audio> element is the source of truth for progress; state only mirrors play/pause and volume into it.
   useEffect(() => {
     const audio = audioRef.current;
-    if (isPlaying && currentTrack) audio.play().catch(() => {});
+    // A source that failed while paused has no new error event: retry through the error handler on play.
+    if (isPlaying && currentTrack) audio.play().catch(() => { if (audio.error) audio.dispatchEvent(new Event('error')); });
     else audio.pause();
   }, [isPlaying, currentTrack]);
+
+  useEffect(() => {
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
+  }, [queue]);
 
   useEffect(() => {
     audioRef.current.volume = volume / 100;
@@ -292,7 +321,28 @@ function App() {
     }
   };
 
-  const context = { currentTrack, isPlaying, likedTracks, playlists, playFrom, toggleLike, addToPlaylist, removeFromPlaylist, notify, setDragging };
+  const reorderPlaylist = async (ids) => {
+    const before = selectedPlaylist;
+    const byId = new Map(before.tracks.map(t => [t.id, t]));
+    setSelectedPlaylist({ ...before, tracks: ids.map(id => byId.get(id)) });
+    try {
+      await api('/playlist/reorder', { method: 'POST', body: { playlist_id: before.id, tracks: ids } });
+    } catch (e) {
+      setSelectedPlaylist(before);
+      notify(e.message);
+    }
+  };
+
+  const playNext = (track) => {
+    setQueue(q => Q.playNext(q, track));
+    notify(`"${track.title}" plays next`);
+  };
+  const addToQueue = (track) => {
+    setQueue(q => Q.addToQueue(q, track));
+    notify(`Added "${track.title}" to the queue`);
+  };
+
+  const context = { currentTrack, isPlaying, likedTracks, playlists, playFrom, playNext, addToQueue, toggleLike, addToPlaylist, removeFromPlaylist, notify, setDragging };
 
   return (
     <AppContext value={context}>
@@ -325,11 +375,7 @@ function App() {
         onTimeUpdate={(e) => setProgress(Math.floor(e.currentTarget.currentTime))}
         onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
         onEnded={handleEnded}
-        onError={() => {
-          if (!currentTrack) return;
-          setIsPlaying(false);
-          notify(`Cannot play "${currentTrack.title}"`);
-        }}
+        onError={handleAudioError}
       />
       <div style={{ display: 'flex', height: '100vh', backgroundColor: '#000', color: '#fff', fontFamily: 'system-ui, -apple-system, sans-serif', width: "100vw", overflow: "hidden" }}>
         <Sidebar
@@ -343,7 +389,8 @@ function App() {
         />
 
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: 'linear-gradient(180deg, #5b247a 0%, #000 100%)', width: "100%", overflow: 'hidden' }}>
-          <main style={{ flex: 1, overflowY: 'auto' }}>
+          <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
+          <main style={{ flex: 1, minWidth: 0, overflowY: 'auto' }}>
             <Route path="/" currentPath={currentPath}>
               <>
                 <div style={{ padding: '24px' }}>
@@ -352,7 +399,7 @@ function App() {
                 </div>
                 <div style={{ flex: 1, overflowY: 'auto', padding: '0 24px' }}>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    {tracks.map(track => <TrackItem key={track.id} track={track} list={tracks} />)}
+                    {tracks.map(track => <TrackItem key={track.id} track={track} list={tracks} listName="Home" />)}
                   </div>
                 </div>
               </>
@@ -390,7 +437,7 @@ function App() {
                       results.length > 0 ? `Found ${results.length} track${results.length > 1 ? 's' : ''}` : 'No results found'}
                     </h3>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      {results.map(track => <TrackItem key={track.id} track={track} list={results} />)}
+                      {results.map(track => <TrackItem key={track.id} track={track} list={results} listName="Search" />)}
                     </div>
                   </div>
                 )}
@@ -404,6 +451,7 @@ function App() {
                 <PlaylistPage
                   playlist={selectedPlaylist}
                   onChanged={() => refresh().catch(e => notify(e.message))}
+                  onReorder={reorderPlaylist}
                   onDeleted={() => {
                     setCurrentPath('/library');
                     setSelectedPlaylist(null);
@@ -412,10 +460,23 @@ function App() {
                 />
               )}
             </Route>
+            <Route path="/downloads" currentPath={currentPath}>
+              <Downloads />
+            </Route>
             <Route path="/settings" currentPath={currentPath}>
               <Settings />
             </Route>
           </main>
+          {queueOpen && (
+            <QueuePanel
+              queue={queue}
+              onJump={(list, index) => playStep(q => Q.jump(q, list, index)).catch(e => notify(e.message))}
+              onRemove={(list, index) => setQueue(q => Q.remove(q, list, index))}
+              onMove={(from, to) => setQueue(q => Q.move(q, from, to))}
+              onClear={() => setQueue(Q.clearManual)}
+            />
+          )}
+          </div>
 
           <Player
             progress={progress}
@@ -427,8 +488,10 @@ function App() {
             setIsMuted={setIsMuted}
             repeatMode={repeatMode}
             setRepeatMode={setRepeatMode}
-            isShuffle={isShuffle}
-            setIsShuffle={setIsShuffle}
+            isShuffle={queue.shuffle}
+            setIsShuffle={(on) => setQueue(q => Q.setShuffle(q, on))}
+            queueOpen={queueOpen}
+            onToggleQueue={() => setQueueOpen(!queueOpen)}
             onPrevious={handlePrevious}
             onNext={handleNext}
             onTogglePlay={togglePlay}

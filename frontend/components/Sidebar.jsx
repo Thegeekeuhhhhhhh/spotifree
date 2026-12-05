@@ -1,4 +1,4 @@
-import { Music, Search, Home, Library, Settings } from 'lucide-react';
+import { Music, Search, Home, Library, Settings, HardDrive } from 'lucide-react';
 import { iconUrl } from '../utils/api';
 import Cover from './Cover';
 
@@ -6,6 +6,7 @@ const navItems = [
   { path: '/', label: 'Home', Icon: Home },
   { path: '/search', label: 'Search', Icon: Search },
   { path: '/library', label: 'Your Library', Icon: Library },
+  { path: '/downloads', label: 'Downloads', Icon: HardDrive },
   { path: '/settings', label: 'Settings', Icon: Settings },
 ];
 

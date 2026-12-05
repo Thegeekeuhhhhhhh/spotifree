@@ -1,9 +1,13 @@
 import { use, useEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { api, config } from '../utils/api';
 import { AppContext } from '../utils/context';
 import { inputStyle, primaryButton, secondaryButton, titleStyle } from '../utils/styles';
 
 const labelStyle = { display: 'block', fontSize: '14px', color: '#b3b3b3', marginBottom: '8px' };
+
+// User's own OAuth app values override the keys built into the app (`builtin`).
+const hasOwnKeys = (key, s) => Boolean(key === 'youtube' ? s?.google_client_id || s?.google_client_secret_set : s?.spotify_client_id);
 
 const services = [
   { key: 'youtube', title: 'YouTube (Google)', fields: [
@@ -19,6 +23,7 @@ const Settings = () => {
   const { notify } = use(AppContext);
   const [settings, setSettings] = useState(null);
   const [form, setForm] = useState({});
+  const [open, setOpen] = useState({}); // "Use my own keys" sections expanded
   const pollRef = useRef(null);
 
   const load = (data) => {
@@ -27,7 +32,10 @@ const Settings = () => {
   };
 
   useEffect(() => {
-    api('/settings').then(load).catch(e => notify(e.message));
+    api('/settings').then(data => {
+      load(data);
+      setOpen(Object.fromEntries(services.map(s => [s.key, hasOwnKeys(s.key, data) || !data.builtin?.[s.key]])));
+    }).catch(e => notify(e.message));
     return () => clearInterval(pollRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- load once on mount
   }, []);
@@ -84,13 +92,39 @@ const Settings = () => {
       </p>
       {services.map(service => {
         const connected = settings?.connected?.[service.key];
+        const canConnect = Boolean(settings?.builtin?.[service.key]) || hasOwnKeys(service.key, settings);
+        const Chevron = open[service.key] ? ChevronDown : ChevronRight;
         return (
           <section key={service.key} style={{ marginBottom: '32px' }}>
             <h3 style={{ fontSize: '20px', fontWeight: 'bold', marginBottom: '8px' }}>{service.title}</h3>
-            <p style={{ fontSize: '14px', color: '#b3b3b3', marginBottom: '16px' }}>
-              Create an OAuth app and register this redirect URI: <code>{`http://127.0.0.1:4444/oauth/${service.key}/callback`}</code>
-            </p>
-            <form onSubmit={(e) => { e.preventDefault(); save(service); }}>
+            {settings && (canConnect || connected ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' }}>
+                {connected ? (
+                  <button type="button" onClick={() => disconnect(service.key)} style={secondaryButton}>Disconnect</button>
+                ) : (
+                  <button type="button" onClick={() => connect(service.key)} style={primaryButton}>Connect</button>
+                )}
+                <span role="status" style={{ fontSize: '14px', color: connected ? '#1db954' : '#b3b3b3' }}>
+                  {connected ? 'Connected' : 'Not connected'}
+                </span>
+              </div>
+            ) : (
+              <p style={{ fontSize: '14px', color: '#b3b3b3', marginBottom: '8px' }}>This build has no built-in keys — add your own below.</p>
+            ))}
+            <button
+              type="button"
+              aria-expanded={Boolean(open[service.key])}
+              aria-controls={`keys-${service.key}`}
+              onClick={() => setOpen({ ...open, [service.key]: !open[service.key] })}
+              style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#b3b3b3', background: 'none', border: 'none', cursor: 'pointer', fontSize: '14px', fontWeight: '400', padding: '8px 0', marginBottom: '8px' }}
+            >
+              <Chevron size={16} />
+              Use my own keys
+            </button>
+            <form id={`keys-${service.key}`} hidden={!open[service.key]} onSubmit={(e) => { e.preventDefault(); save(service); }}>
+              <p style={{ fontSize: '14px', color: '#b3b3b3', marginBottom: '16px' }}>
+                Create an OAuth app and register this redirect URI: <code>{`http://127.0.0.1:4444/oauth/${service.key}/callback`}</code>
+              </p>
               {service.fields.map(f => (
                 <div key={f.name}>
                   <label htmlFor={f.name} style={labelStyle}>{f.label}</label>
@@ -105,17 +139,7 @@ const Settings = () => {
                   />
                 </div>
               ))}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <button type="submit" disabled={!settings} style={primaryButton}>Save</button>
-                {connected ? (
-                  <button type="button" onClick={() => disconnect(service.key)} style={secondaryButton}>Disconnect</button>
-                ) : (
-                  <button type="button" disabled={!settings} onClick={() => connect(service.key)} style={secondaryButton}>Connect</button>
-                )}
-                <span role="status" style={{ fontSize: '14px', color: connected ? '#1db954' : '#b3b3b3' }}>
-                  {settings ? (connected ? 'Connected' : 'Not connected') : ''}
-                </span>
-              </div>
+              <button type="submit" disabled={!settings} style={primaryButton}>Save</button>
             </form>
           </section>
         );

@@ -1,5 +1,5 @@
 import { use, useState } from 'react';
-import { Play, Pause, Heart, Ellipsis } from 'lucide-react';
+import { Play, Pause, Heart, Ellipsis, CloudDownload } from 'lucide-react';
 import { formatTime } from '../utils/helpers';
 import { AppContext } from '../utils/context';
 import { iconButton } from '../utils/styles';
@@ -7,29 +7,31 @@ import CircularLoader from '../utils/CircularLoader';
 import Cover from './Cover';
 import { Popover, MenuItem } from './Popover';
 
-// `list` is the queue this track belongs to; `playlistId` is set when shown inside a playlist page.
-const TrackItem = ({ track, list, playlistId }) => {
-  const { currentTrack, isPlaying, likedTracks, playlists, playFrom, toggleLike, addToPlaylist, removeFromPlaylist, notify, setDragging } = use(AppContext);
+// `list` is the list this track belongs to (named `listName` in the queue); `playlistId` is set when shown inside a playlist page,
+// where `onMoveUp` / `onMoveDown` reorder it (undefined at the ends, which hides the menu item).
+const TrackItem = ({ track, list, listName, playlistId, onMoveUp, onMoveDown }) => {
+  const { currentTrack, isPlaying, likedTracks, playlists, playFrom, playNext, addToQueue, toggleLike, addToPlaylist, removeFromPlaylist, notify, setDragging } = use(AppContext);
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadingError, setDownloadingError] = useState(false);
   const isCurrent = track.id === currentTrack?.id;
   const isLiked = likedTracks.includes(track.id);
+  const needsDownload = track.id < 0 || track.downloaded === false;
 
   // Wraps actions that may download the track first: spinner while running, red title + snackbar on failure.
   const run = async (action) => {
     setDownloadingError(false);
-    setIsDownloading(track.id < 0);
+    setIsDownloading(needsDownload);
     try {
       await action();
     } catch (e) {
-      setDownloadingError(track.id < 0);
+      setDownloadingError(needsDownload);
       notify(e.message);
     } finally {
       setIsDownloading(false);
     }
   };
 
-  const play = () => run(() => playFrom(track, list));
+  const play = () => run(() => playFrom(track, list, listName));
 
   return (
     <div
@@ -67,7 +69,14 @@ const TrackItem = ({ track, list, playlistId }) => {
         {isDownloading ? <CircularLoader size={80} color={'#8d67ab'} /> : isCurrent && isPlaying ? <Pause size={20} /> : <Play size={20} />}
       </Cover>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontWeight: '600', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: !downloadingError ? "white" : "red" }}>{track.title}</div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: '600', color: !downloadingError ? "white" : "red" }}>
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{track.title}</span>
+          {track.downloaded === false && (
+            <span role="img" aria-label="Not downloaded" title="Not downloaded" style={{ display: 'flex', flexShrink: 0 }}>
+              <CloudDownload size={14} color="#b3b3b3" aria-hidden="true" />
+            </span>
+          )}
+        </div>
         <div style={{ fontSize: '14px', color: '#b3b3b3', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{track.author}</div>
       </div>
       <button
@@ -94,6 +103,9 @@ const TrackItem = ({ track, list, playlistId }) => {
           const targets = playlists.filter(p => !p.tracks.includes(track.id));
           return (
             <>
+              <MenuItem onClick={() => { close(); playNext(track); }}>Play next</MenuItem>
+              <MenuItem onClick={() => { close(); addToQueue(track); }}>Add to queue</MenuItem>
+              <div style={{ borderTop: '1px solid #3e3e3e', margin: '4px 0' }} />
               <div style={{ padding: '8px 12px 4px', fontSize: '12px', fontWeight: '600', color: '#b3b3b3', letterSpacing: '0.1em' }}>ADD TO PLAYLIST</div>
               {targets.length === 0 && <MenuItem disabled>No other playlist</MenuItem>}
               {targets.map(p => (
@@ -102,6 +114,8 @@ const TrackItem = ({ track, list, playlistId }) => {
               {playlistId !== undefined && (
                 <>
                   <div style={{ borderTop: '1px solid #3e3e3e', margin: '4px 0' }} />
+                  {onMoveUp && <MenuItem onClick={() => { close(); onMoveUp(); }}>Move up</MenuItem>}
+                  {onMoveDown && <MenuItem onClick={() => { close(); onMoveDown(); }}>Move down</MenuItem>}
                   <MenuItem onClick={() => { close(); run(() => removeFromPlaylist(track, playlistId)); }}>Remove from this playlist</MenuItem>
                 </>
               )}
