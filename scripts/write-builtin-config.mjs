@@ -3,6 +3,13 @@
 import { writeFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 
+// Local builds read the repo's .env; real env vars (CI secrets) take precedence over it.
+try {
+  process.loadEnvFile(fileURLToPath(new URL('../.env', import.meta.url)));
+} catch (e) {
+  if (e.code !== 'ENOENT') throw e;
+}
+
 const keys = {
   google_client_id: 'SPOTIFREE_GOOGLE_CLIENT_ID',
   google_client_secret: 'SPOTIFREE_GOOGLE_CLIENT_SECRET',

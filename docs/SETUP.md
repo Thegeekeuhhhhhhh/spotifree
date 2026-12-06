@@ -128,19 +128,16 @@ In the repository: **Settings → Secrets and variables → Actions → New repo
 
 CI passes them to the build step. The build log only says whether each one was set, never the value. Builds from forks get no secrets and produce an app without built-in keys.
 
-### Local build with built-in keys
-Set the same variables before building:
-```bash
-# macOS / Linux
-export SPOTIFREE_GOOGLE_CLIENT_ID=... SPOTIFREE_GOOGLE_CLIENT_SECRET=... SPOTIFREE_SPOTIFY_CLIENT_ID=...
-npm run electron:build
+### Local dev and builds with built-in keys
+Create a `.env` file at the root of the repo. Git ignores it, so it is never committed:
+```env
+SPOTIFREE_GOOGLE_CLIENT_ID=your-google-client-id
+SPOTIFREE_GOOGLE_CLIENT_SECRET=your-google-client-secret
+SPOTIFREE_SPOTIFY_CLIENT_ID=your-spotify-client-id
 ```
-```powershell
-# Windows PowerShell
-$env:SPOTIFREE_GOOGLE_CLIENT_ID="..."; $env:SPOTIFREE_GOOGLE_CLIENT_SECRET="..."; $env:SPOTIFREE_SPOTIFY_CLIENT_ID="..."
-npm run electron:build
-```
-`backend/builtin_config.json` is gitignored. In dev mode (`npm run electron:dev`) the backend reads it from `backend/` too, so you can run `node scripts/write-builtin-config.mjs` once to test SSO without packaging.
+`npm run electron:dev` and `npm run electron:build` both read it automatically, through `scripts/write-builtin-config.mjs`, which writes the git-ignored `backend/builtin_config.json`. The script prints only whether each key was found, never its value.
+
+Variables already set in your shell or by CI secrets take priority over `.env`. CI doesn't use `.env` at all.
 
 ## Optional: use your own keys
 Release builds already include the app owner's keys, so users just click **Connect**. You only need your own developer app if the built-in one is full (Spotify's 25-user limit, Google's 100-user limit) or if you build Spotifree yourself without keys. Enter them in **Settings → Use my own keys**; they override the built-in ones. You only need a connection to import **private** playlists or to **export to YouTube**; public links work without it.

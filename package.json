@@ -19,7 +19,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "start": "electron .",
-    "electron:dev": "npm run build && npm start",
+    "electron:dev": "npm run build && node scripts/write-builtin-config.mjs && electron .",
     "build:backend": "node scripts/write-builtin-config.mjs && python -m PyInstaller --noconfirm --onefile --name spotifree-backend --collect-data pytubefix --add-data ../builtin_config.json:. --distpath backend/dist --workpath backend/build --specpath backend/build backend/app.py",
     "electron:build": "npm run build && npm run build:backend && electron-builder --publish never",
     "ci-build": "npm run electron:build",
