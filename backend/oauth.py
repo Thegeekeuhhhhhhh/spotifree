@@ -78,6 +78,19 @@ def exchange_code(service, settings, port, code, verifier):
     })
 
 
+def account_name(service, access_token):
+    """Display name of the linked account (YouTube channel title / Spotify display name), or None."""
+    auth = {"Authorization": f"Bearer {access_token}"}
+    try:
+        if service == "youtube":
+            items = fetch("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", headers=auth).get("items") or []
+            return items[0]["snippet"]["title"] if items else None
+        me = fetch("https://api.spotify.com/v1/me", headers=auth)
+        return me.get("display_name") or me.get("id")
+    except Exception:  # cosmetic only: never fail the login over it
+        return None
+
+
 def refresh(service, settings, refresh_token):
     tok = _token_request(service, settings, {"grant_type": "refresh_token", "refresh_token": refresh_token})
     tok["refresh_token"] = tok["refresh_token"] or refresh_token  # Google omits it on refresh

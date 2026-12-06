@@ -821,6 +821,7 @@ def settings_view():
         "google_client_secret_set": bool(s.get("google_client_secret")),
         "spotify_client_id": s.get("spotify_client_id", ""),
         "connected": {svc: svc in tokens for svc in SERVICES},
+        "accounts": {svc: tokens.get(svc, {}).get("account") for svc in SERVICES},
         "builtin": {svc: all(creds_from(BUILTIN, svc).values()) for svc in SERVICES},
     })
 
@@ -856,7 +857,7 @@ def access_token(service):
             return tok["access_token"]
         if not tok.get("refresh_token"):
             return None
-        tokens[service] = oauth.refresh(service, oauth_creds(service), tok["refresh_token"])
+        tokens[service] = {**oauth.refresh(service, oauth_creds(service), tok["refresh_token"]), "account": tok.get("account")}
         save_json("oauth.json", tokens)
         return tokens[service]["access_token"]
 
@@ -899,6 +900,7 @@ def oauth_callback(service):
         tok = oauth.exchange_code(service, oauth_creds(service), PORT, request.args["code"], pending[1])
     except RemoteError as e:
         return oauth_page(f"Login failed: {e}", 502)
+    tok["account"] = oauth.account_name(service, tok["access_token"])
     with LOCK:
         tokens = load_json("oauth.json", {})
         tokens[service] = tok

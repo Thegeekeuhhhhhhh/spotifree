@@ -40,8 +40,8 @@ To change the order of the songs, drag a song up or down: a green line shows whe
 
 ### Settings
 Here you connect your YouTube (Google) and Spotify accounts. You only need this to import **private** playlists or to export to YouTube.
-- Click **Connect**, log in in your browser and come back. The status changes to **Connected**. **Disconnect** logs out.
-- **Use my own keys** opens fields for your own OAuth app (client ID and secret). You only need them if this build has no built-in keys (the page then says so) or if you prefer your own app. See [SETUP.md](SETUP.md#optional-use-your-own-keys).
+- Click **Connect**, log in in your browser and come back. The status changes to **Connected as** *your YouTube channel or Spotify name*. You stay linked after restarting the app. **Disconnect** unlinks your account.
+- You never need to enter a client ID or secret. **Use my own keys** is a collapsed option for developers: it is hidden while your account is linked, and only opens by itself if this build has no built-in keys. See [SETUP.md](SETUP.md#optional-use-your-own-keys).
 
 ## Playing music
 

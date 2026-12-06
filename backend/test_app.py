@@ -360,3 +360,18 @@ def test_reorder(client):
     for bad in ([1, 2], [1, 2, 2], [1, 2, 3, 4], [1, 2, 9], "x", [1, 2, "3"]):
         assert client.post("/playlist/reorder", json={"playlist_id": 1, "tracks": bad}).status_code == 400, bad
     assert client.post("/playlist/reorder", json={"playlist_id": 9, "tracks": []}).status_code == 404
+
+
+def test_oauth_connect_keeps_account_name(client, monkeypatch):
+    monkeypatch.setattr(appmod, "BUILTIN", {"google_client_id": "gid", "google_client_secret": "s", "spotify_client_id": ""})
+    monkeypatch.setattr(appmod.oauth, "exchange_code", lambda *a: {"access_token": "AT", "refresh_token": "RT", "expires_at": 0})
+    monkeypatch.setattr(appmod.oauth, "account_name", lambda svc, tok: "My Channel")
+    monkeypatch.setattr(appmod.oauth, "refresh", lambda *a: {"access_token": "AT2", "refresh_token": "RT", "expires_at": time.time() + 3600})
+    state = client.get("/oauth/youtube/start").json["url"].split("state=")[1].split("&")[0]
+    assert client.get(f"/oauth/youtube/callback?state={state}&code=c").status_code == 200
+
+    s = client.get("/settings")
+    assert s.json["connected"]["youtube"] is True and s.json["accounts"]["youtube"] == "My Channel"
+    assert "AT" not in s.data.decode() and "RT" not in s.data.decode()
+    assert appmod.access_token("youtube") == "AT2"  # expired -> refreshed
+    assert client.get("/settings").json["accounts"]["youtube"] == "My Channel"  # name survives refresh

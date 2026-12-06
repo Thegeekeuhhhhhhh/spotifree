@@ -34,7 +34,8 @@ const Settings = () => {
   useEffect(() => {
     api('/settings').then(data => {
       load(data);
-      setOpen(Object.fromEntries(services.map(s => [s.key, hasOwnKeys(s.key, data) || !data.builtin?.[s.key]])));
+      // Keys are a developer fallback: only open them when this build can't connect on its own.
+      setOpen(Object.fromEntries(services.map(s => [s.key, !data.builtin?.[s.key] && !hasOwnKeys(s.key, data)])));
     }).catch(e => notify(e.message));
     return () => clearInterval(pollRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- load once on mount
@@ -105,12 +106,13 @@ const Settings = () => {
                   <button type="button" onClick={() => connect(service.key)} style={primaryButton}>Connect</button>
                 )}
                 <span role="status" style={{ fontSize: '14px', color: connected ? '#1db954' : '#b3b3b3' }}>
-                  {connected ? 'Connected' : 'Not connected'}
+                  {connected ? (settings.accounts?.[service.key] ? `Connected as ${settings.accounts[service.key]}` : 'Connected') : 'Not connected'}
                 </span>
               </div>
             ) : (
               <p style={{ fontSize: '14px', color: '#b3b3b3', marginBottom: '8px' }}>This build has no built-in keys — add your own below.</p>
             ))}
+            {!connected && <>
             <button
               type="button"
               aria-expanded={Boolean(open[service.key])}
@@ -141,6 +143,7 @@ const Settings = () => {
               ))}
               <button type="submit" disabled={!settings} style={primaryButton}>Save</button>
             </form>
+            </>}
           </section>
         );
       })}
