@@ -1,7 +1,8 @@
 import { useEffect, useId } from 'react';
 
 // Same look as the original "Create New Playlist" pop-up.
-const Modal = ({ title, onClose, children }) => {
+// `width` (e.g. '560px') for wider content; default sizes to content up to 480px.
+const Modal = ({ title, onClose, children, width }) => {
   const titleId = useId();
 
   useEffect(() => {
@@ -21,7 +22,7 @@ const Modal = ({ title, onClose, children }) => {
     >
       <div role="dialog" aria-modal="true" aria-labelledby={titleId} style={{
         backgroundColor: '#333', padding: '24px', borderRadius: '8px',
-        minWidth: '300px', maxWidth: '480px', boxShadow: '0 2px 10px rgba(0, 0, 0, 0.1)'
+        minWidth: '300px', maxWidth: width ? '90vw' : '480px', width, maxHeight: '90vh', overflowY: 'auto', boxShadow: '0 2px 10px rgba(0, 0, 0, 0.1)'
       }}>
         <h2 id={titleId} style={{ fontSize: '24px', fontWeight: 'bold', marginBottom: '16px' }}>
           {title}

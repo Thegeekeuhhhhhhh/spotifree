@@ -16,7 +16,7 @@ Type a song, artist, video or podcast name. Results show up after you stop typin
 ### Library
 All your playlists, including **Liked Songs**. Click one to open it.
 - **Import playlist** opens the import window (see [Import](#import-a-playlist)).
-- While an import runs, a progress line shows, for example "Importing 3/20…".
+- While an import runs, a progress line shows, for example "Importing 3/20…", or "Importing playlist 2/5 (Chill) · song 3/20…" when you import several playlists.
 
 ### Downloads
 Shows how much space Spotifree uses and how much is free on the drive, with a bar.
@@ -40,7 +40,9 @@ To change the order of the songs, drag a song up or down: a green line shows whe
 
 ### Settings
 Here you connect your YouTube (Google) and Spotify accounts. You only need this to import **private** playlists or to export to YouTube.
-- Click **Connect**, log in in your browser and come back. The status changes to **Connected as** *your YouTube channel or Spotify name*. You stay linked after restarting the app. **Disconnect** unlinks your account.
+- Click **Connect**, log in in your browser and come back. The status changes to **Connected as** *your YouTube channel or Spotify name*, and a window offers **Browse my playlists** (or **Later**). You stay linked after restarting the app. **Disconnect** unlinks your account.
+- While connected, **Browse playlists** opens the import window on that account's playlists (see [Import](#import-a-playlist)).
+- If you connected Spotify before Liked Songs import existed, Settings shows **Reconnect to show Liked Songs**. Click **Reconnect** and approve again in your browser.
 - You never need to enter a client ID or secret. **Use my own keys** is a collapsed option for developers: it is hidden while your account is linked, and only opens by itself if this build has no built-in keys. See [SETUP.md](SETUP.md#optional-use-your-own-keys).
 
 ## Playing music
@@ -80,7 +82,19 @@ When you play a song from a list (Home, Search or a playlist), the rest of that 
 - **Create a playlist:** use the **New playlist** button in the sidebar.
 
 ## Import a playlist
-In **Library**, click **Import playlist**, then do one of these:
+In **Library**, click **Import playlist**. The window has three tabs: **YouTube**, **Spotify** and **Link or file**. Use the arrow keys to move between tabs.
+
+### From your YouTube or Spotify account
+1. Open the **YouTube** or **Spotify** tab. If the account isn't connected yet, click **Connect** and log in in your browser.
+2. Your playlists show, with your liked songs first (**Liked videos** on YouTube, **Liked Songs** on Spotify). Type in the search box to filter them by name. The list shows 10 playlists per page; use **Previous** and **Next** to see more.
+3. Tick the playlists you want. Your choices are kept when you change page, tab or search.
+4. Click **Import N playlists** (up to 50 at a time).
+
+Playlists marked **Imported** are already in your library. Importing them again adds only the songs that are new since last time. It doesn't create a copy.
+Spotify doesn't let apps read the playlists it makes for you, like Discover Weekly. Those are skipped, and the final message tells you which ones.
+
+### From a link or a file
+On the **Link or file** tab:
 - **Paste a link** to a YouTube, Spotify or Deezer playlist.
   - Public playlists work without logging in.
   - Private playlists work once you connect that service in Settings (YouTube and Spotify only).
@@ -88,7 +102,7 @@ In **Library**, click **Import playlist**, then do one of these:
   - Without a Spotify login, only about the first 100 songs are imported.
 - **Import from file:** a `.json` file exported from Spotifree, or a `.m3u`/`.m3u8` file.
 
-The import creates a new playlist and downloads each song in the background, so you can keep using the app. When it finishes, a message tells you how many songs could not be imported.
+The import creates a new playlist (or updates the one it imported before) and downloads each song in the background, so you can keep using the app. Only one import runs at a time. When it finishes, a message tells you how many playlists and songs were imported, how many songs failed, and which playlists could not be read.
 
 ## Export a playlist
 From a playlist's **Export ▾** menu:

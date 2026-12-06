@@ -1,13 +1,11 @@
-import { use, useEffect, useRef, useState } from 'react';
+import { use, useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { api, config } from '../utils/api';
+import { api } from '../utils/api';
 import { AppContext } from '../utils/context';
-import { inputStyle, primaryButton, secondaryButton, titleStyle } from '../utils/styles';
+import { hasOwnKeys } from '../utils/importList';
+import { inputStyle, linkButton, primaryButton, secondaryButton, titleStyle } from '../utils/styles';
 
 const labelStyle = { display: 'block', fontSize: '14px', color: '#b3b3b3', marginBottom: '8px' };
-
-// User's own OAuth app values override the keys built into the app (`builtin`).
-const hasOwnKeys = (key, s) => Boolean(key === 'youtube' ? s?.google_client_id || s?.google_client_secret_set : s?.spotify_client_id);
 
 const services = [
   { key: 'youtube', title: 'YouTube (Google)', fields: [
@@ -20,11 +18,10 @@ const services = [
 ];
 
 const Settings = () => {
-  const { notify } = use(AppContext);
+  const { notify, connect, openImport } = use(AppContext);
   const [settings, setSettings] = useState(null);
   const [form, setForm] = useState({});
   const [open, setOpen] = useState({}); // "Use my own keys" sections expanded
-  const pollRef = useRef(null);
 
   const load = (data) => {
     setSettings(data);
@@ -37,7 +34,6 @@ const Settings = () => {
       // Keys are a developer fallback: only open them when this build can't connect on its own.
       setOpen(Object.fromEntries(services.map(s => [s.key, !data.builtin?.[s.key] && !hasOwnKeys(s.key, data)])));
     }).catch(e => notify(e.message));
-    return () => clearInterval(pollRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- load once on mount
   }, []);
 
@@ -52,28 +48,11 @@ const Settings = () => {
     }
   };
 
-  const connect = async (key) => {
-    try {
-      const { url } = await api(`/oauth/${key}/start`);
-      config.openExternal(url);
-      clearInterval(pollRef.current);
-      let ticks = 0; // 60 x 2s = 2 minutes
-      pollRef.current = setInterval(async () => {
-        try {
-          const data = await api('/settings');
-          if (data.connected?.[key] || ++ticks >= 60) {
-            clearInterval(pollRef.current);
-            setSettings(data);
-            if (!data.connected?.[key]) notify('Connection timed out');
-          }
-        } catch (e) {
-          clearInterval(pollRef.current);
-          notify(e.message);
-        }
-      }, 2000);
-    } catch (e) {
-      notify(e.message);
-    }
+  // Polling and the "connected" pop-up live in App, so they keep working after leaving this page.
+  const connectService = async (key) => {
+    const data = await connect(key);
+    if (!data) return;
+    setSettings(data);
   };
 
   const disconnect = async (key) => {
@@ -103,7 +82,7 @@ const Settings = () => {
                 {connected ? (
                   <button type="button" onClick={() => disconnect(service.key)} style={secondaryButton}>Disconnect</button>
                 ) : (
-                  <button type="button" onClick={() => connect(service.key)} style={primaryButton}>Connect</button>
+                  <button type="button" onClick={() => connectService(service.key)} style={primaryButton}>Connect</button>
                 )}
                 <span role="status" style={{ fontSize: '14px', color: connected ? '#1db954' : '#b3b3b3' }}>
                   {connected ? (settings.accounts?.[service.key] ? `Connected as ${settings.accounts[service.key]}` : 'Connected') : 'Not connected'}
@@ -112,6 +91,18 @@ const Settings = () => {
             ) : (
               <p style={{ fontSize: '14px', color: '#b3b3b3', marginBottom: '8px' }}>This build has no built-in keys — add your own below.</p>
             ))}
+            {connected && (
+              <p style={{ fontSize: '14px', color: '#b3b3b3', marginBottom: '8px' }}>
+                You can now import your playlists.{' '}
+                <button type="button" onClick={() => openImport(service.key)} style={linkButton}>Browse playlists</button>
+              </p>
+            )}
+            {connected && settings.needs_reconnect?.[service.key] && (
+              <p style={{ fontSize: '14px', color: '#b3b3b3', marginBottom: '8px' }}>
+                Reconnect to show Liked Songs.{' '}
+                <button type="button" onClick={() => connectService(service.key)} style={linkButton}>Reconnect</button>
+              </p>
+            )}
             {!connected && <>
             <button
               type="button"

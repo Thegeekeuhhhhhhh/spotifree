@@ -5,6 +5,7 @@ import Sidebar from './components/Sidebar';
 import TrackItem from './components/TrackItem';
 import Player from './components/Player';
 import Modal from './components/Modal';
+import ImportModal from './components/ImportModal';
 import Library from './pages/Library';
 import PlaylistPage from './pages/PlaylistPage';
 import Settings from './pages/Settings';
@@ -12,9 +13,10 @@ import Downloads from './pages/Downloads';
 import QueuePanel from './components/QueuePanel';
 import { Route } from './utils/Router';
 import CircularLoader from './utils/CircularLoader';
-import { api, mediaUrl } from './utils/api';
+import { api, config, mediaUrl } from './utils/api';
 import { AppContext } from './utils/context';
 import * as Q from './utils/queue';
+import { SERVICE_NAMES, summaryText } from './utils/importList';
 import { inputStyle, primaryButton, secondaryButton } from './utils/styles';
 
 const videoId = (track) => track.video_id || track.url?.match(/[?&]v=([^&]+)/)?.[1];
@@ -34,6 +36,9 @@ function App() {
   const [playlistName, setPlaylistName] = useState('');
   const [importJobId, setImportJobId] = useState(null);
   const [importJob, setImportJob] = useState(null);
+  const [importModal, setImportModal] = useState(null); // {tab} while the Import window is open; tab undefined = default
+  const [connectedService, setConnectedService] = useState(null); // shows the "<Service> connected" pop-up
+  const connectRun = useRef(0); // bumped by each Connect so an older poll stops
 
   // Playback
   const audioRef = useRef(null);
@@ -288,9 +293,7 @@ function App() {
       if (job.status === 'running') return;
       setImportJobId(null);
       await refresh();
-      notify(job.status === 'done'
-        ? `Import finished${job.failed?.length ? `: ${job.failed.length} track${job.failed.length > 1 ? 's' : ''} failed` : ''}`
-        : `Import failed: ${job.error}`);
+      notify(summaryText(job));
     } catch (e) {
       setImportJobId(null);
       notify(e.message);
@@ -306,6 +309,36 @@ function App() {
   const startImport = (jobId) => {
     setImportJob({ status: 'running', done: 0, total: 0, failed: [] });
     setImportJobId(jobId);
+  };
+
+  const openImport = (tab) => {
+    setConnectedService(null);
+    setImportModal({ tab });
+  };
+
+  // Starts OAuth in the browser and polls until the account is linked (2 min max).
+  // Resolves with the new /settings payload, or null on failure/timeout (already reported).
+  const connect = async (key, showModal = true) => {
+    const run = ++connectRun.current;
+    try {
+      const wasConnected = Boolean((await api('/settings')).connected?.[key]);
+      config.openExternal((await api(`/oauth/${key}/start`)).url);
+      for (let tick = 0; tick < 60; tick++) {
+        await new Promise(r => setTimeout(r, 2000));
+        if (connectRun.current !== run) return null;
+        const data = await api('/settings');
+        if (!data.connected?.[key]) continue;
+        // Reconnect (Spotify Liked Songs scope): already connected, so wait for the new scope instead.
+        if (wasConnected && data.needs_reconnect?.[key]) continue;
+        notify(`${SERVICE_NAMES[key]} connected. You can now import your playlists.`);
+        if (showModal) setConnectedService(key);
+        return data;
+      }
+      notify('Connection timed out');
+    } catch (e) {
+      if (connectRun.current === run) notify(e.message);
+    }
+    return null;
   };
 
   const handleSubmit = async (e) => {
@@ -342,7 +375,7 @@ function App() {
     notify(`Added "${track.title}" to the queue`);
   };
 
-  const context = { currentTrack, isPlaying, likedTracks, playlists, playFrom, playNext, addToQueue, toggleLike, addToPlaylist, removeFromPlaylist, notify, setDragging };
+  const context = { currentTrack, isPlaying, likedTracks, playlists, playFrom, playNext, addToQueue, toggleLike, addToPlaylist, removeFromPlaylist, notify, setDragging, openImport, connect };
 
   return (
     <AppContext value={context}>
@@ -367,6 +400,20 @@ function App() {
               </button>
             </div>
           </form>
+        </Modal>
+      )}
+      {importModal && (
+        <ImportModal initialTab={importModal.tab} onClose={() => setImportModal(null)} onStarted={startImport} />
+      )}
+      {connectedService && (
+        <Modal title={`${SERVICE_NAMES[connectedService]} connected`} onClose={() => setConnectedService(null)}>
+          <p style={{ color: '#b3b3b3', marginBottom: '16px' }}>
+            You can now import your {SERVICE_NAMES[connectedService]} playlists into Spotifree.
+          </p>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+            <button type="button" onClick={() => setConnectedService(null)} style={secondaryButton}>Later</button>
+            <button type="button" autoFocus onClick={() => openImport(connectedService)} style={primaryButton}>Browse my playlists</button>
+          </div>
         </Modal>
       )}
       <audio
@@ -444,7 +491,7 @@ function App() {
               </div>
             </Route>
             <Route path="/library" currentPath={currentPath}>
-              <Library playlists={playlists} openPlaylist={openPlaylist} importJob={importJob} onImportStarted={startImport} />
+              <Library playlists={playlists} openPlaylist={openPlaylist} importJob={importJob} />
             </Route>
             <Route path="/playlist" currentPath={currentPath}>
               {selectedPlaylist && (

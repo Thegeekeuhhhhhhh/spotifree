@@ -18,3 +18,9 @@ export const titleStyle = { fontSize: '32px', fontWeight: 'bold', marginBottom: 
 export const mutedText = { color: '#b3b3b3' };
 
 export const iconButton = { background: 'none', border: 'none', cursor: 'pointer', padding: 0, flexShrink: 0 };
+
+// Inline text action ("Browse playlists", "Reconnect"), sized for 14px helper text.
+export const linkButton = {
+  background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: '#fff',
+  textDecoration: 'underline', fontSize: '14px', fontWeight: '400',
+};

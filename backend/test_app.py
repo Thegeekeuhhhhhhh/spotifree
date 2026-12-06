@@ -561,3 +561,11 @@ def test_callback_stores_scope_and_refresh_keeps_it(client, monkeypatch):
     stored = appmod.load_json("oauth.json", {})["spotify"]
     assert stored["scope"] == "playlist-read-private user-library-read" and stored["account"] == "Me"
     assert "AT" not in client.get("/settings").data.decode()
+
+
+def test_settings_reports_spotify_reconnect(client):
+    appmod.save_json("oauth.json", {"spotify": {"access_token": "a", "expires_at": 9e9, "scope": "playlist-read-private"},
+                                    "youtube": {"access_token": "b", "expires_at": 9e9}})
+    assert client.get("/settings").json["needs_reconnect"] == {"youtube": False, "spotify": True}
+    appmod.save_json("oauth.json", {"spotify": {"access_token": "a", "expires_at": 9e9, "scope": "user-library-read"}})
+    assert client.get("/settings").json["needs_reconnect"] == {"youtube": False, "spotify": False}

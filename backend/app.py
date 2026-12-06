@@ -883,16 +883,14 @@ def my_playlists(service):
     token = access_token(service)
     if not token:
         raise ApiError(400, f"Connect {service.capitalize()} in settings first")
-    needs_reconnect = False
+    reconnect = needs_reconnect(service, load_json("oauth.json", {}))
     if service == "youtube":
         found = importers.youtube_my_playlists(token)
     else:
-        scope = (load_json("oauth.json", {}).get("spotify") or {}).get("scope") or ""
-        needs_reconnect = "user-library-read" not in scope.split()
-        found = importers.spotify_my_playlists(token, with_liked=not needs_reconnect)
+        found = importers.spotify_my_playlists(token, with_liked=not reconnect)
     imported = {(p["source"]["service"], p["source"]["id"]): p["id"] for p in load_playlists() if p["source"]}
     return jsonify({"playlists": [{**p, "imported_playlist_id": imported.get((service, p["id"]))} for p in found],
-                    "needs_reconnect": needs_reconnect})
+                    "needs_reconnect": reconnect})
 
 
 # --- Settings & OAuth --------------------------------------------------------
@@ -911,6 +909,12 @@ def oauth_creds(service):
     return creds_from(user if user.get(oauth.PROVIDERS[service]["client_id"]) else BUILTIN, service)
 
 
+def needs_reconnect(service, tokens):
+    """Connected Spotify token granted before the Liked Songs scope (user-library-read) existed."""
+    tok = tokens.get(service)
+    return bool(tok) and service == "spotify" and "user-library-read" not in (tok.get("scope") or "").split()
+
+
 def settings_view():
     s, tokens = load_json("settings.json", {}), load_json("oauth.json", {})
     return jsonify({
@@ -919,6 +923,7 @@ def settings_view():
         "spotify_client_id": s.get("spotify_client_id", ""),
         "connected": {svc: svc in tokens for svc in SERVICES},
         "accounts": {svc: tokens.get(svc, {}).get("account") for svc in SERVICES},
+        "needs_reconnect": {svc: needs_reconnect(svc, tokens) for svc in SERVICES},
         "builtin": {svc: all(creds_from(BUILTIN, svc).values()) for svc in SERVICES},
     })
 
