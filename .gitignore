@@ -11,7 +11,8 @@ node_modules
 dist
 dist-ssr
 *.local
-build
+.env
+.env.*
 release
 app.exe
 data
@@ -26,3 +27,11 @@ data
 *.njsproj
 *.sln
 *.sw?
+
+# Python / PyInstaller
+__pycache__/
+*.pyc
+.pytest_cache/
+backend/dist
+backend/build
+backend/builtin_config.json

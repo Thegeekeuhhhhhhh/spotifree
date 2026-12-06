@@ -1,7 +1,12 @@
 {
   "name": "spotifree",
-  "homepage": "https://thegeekeuhhhhhhh.github.io/spotifree/",
   "version": "1.0.0",
+  "description": "Free desktop music player: import playlists from YouTube, Spotify and Deezer and listen offline.",
+  "author": {
+    "name": "Thegeekeuhhhhhhh"
+  },
+  "homepage": "https://github.com/Thegeekeuhhhhhhh/spotifree",
+  "license": "MIT",
   "type": "module",
   "main": "main.js",
   "repository": {
@@ -13,75 +18,77 @@
     "build": "vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "electron:dev": "npm run build && npm start",
-    "electron:build": "npm run build && electron-builder",
-    "electron:dev2": "npm run build && python -m PyInstaller --onefile .\\backend\\app.py --distpath .\\backend\\ && npm start",
-    "electron:build2": "npm run build && python -m PyInstaller --onefile .\\backend\\app.py --distpath .\\backend\\ && electron-builder",
-    "ci-build": "npm run build && electron-builder",
     "start": "electron .",
-    "predeploy": "npm run build",
-    "deploy": "gh-pages -d dist -r https://github.com/Thegeekeuhhhhhhh/spotifree.git"
+    "electron:dev": "npm run build && node scripts/write-builtin-config.mjs && electron .",
+    "build:backend": "node scripts/write-builtin-config.mjs && python -m PyInstaller --noconfirm --onefile --name spotifree-backend --collect-data pytubefix --add-data ../builtin_config.json:. --distpath backend/dist --workpath backend/build --specpath backend/build backend/app.py",
+    "electron:build": "npm run build && npm run build:backend && electron-builder --publish never",
+    "ci-build": "npm run electron:build",
+    "icons": "electron scripts/make-icons.mjs"
   },
   "build": {
     "appId": "com.spotifree.desktop",
     "productName": "Spotifree",
-    "asar": false,
+    "asar": true,
     "files": [
       "main.js",
-      "consts.jsx",
-      "dist/index.html",
-      "dist/assets/*",
-      "backend/*"
+      "preload.cjs",
+      "dist/**/*",
+      "build/icon.png"
     ],
     "directories": {
-      "output": "release"
+      "output": "release",
+      "buildResources": "build"
     },
     "win": {
       "target": [
         "nsis",
         "portable"
       ],
-      "icon": "icon.ico"
+      "icon": "build/icon.png"
     },
     "mac": {
       "target": "dmg",
-      "icon": "icon.icns"
+      "icon": "build/icon.png",
+      "category": "public.app-category.music",
+      "identity": null
     },
     "linux": {
       "target": [
         "AppImage",
         "deb"
       ],
-      "icon": "icon.png"
+      "icon": "build/icons",
+      "category": "Audio",
+      "maintainer": "Thegeekeuhhhhhhh",
+      "synopsis": "Free desktop music player"
     },
-    "extraResources": "back_scripts"
-  },
-  "dependencies": {
-    "@base-ui-components/react": "^1.0.0-beta.4",
-    "@emotion/react": "^11.14.0",
-    "@emotion/styled": "^11.14.1",
-    "@mui/material": "^7.3.5",
-    "asar": "^3.2.0",
-    "express": "^5.1.0",
-    "gh-pages": "^6.3.0",
-    "lucide-react": "^0.546.0",
-    "python-shell": "^5.0.0",
-    "react": "^19.1.1",
-    "react-dom": "^19.1.1",
-    "react-draggable": "^4.5.0",
-    "vite-plugin-node-polyfills": "^0.24.0"
+    "extraResources": [
+      {
+        "from": "backend/dist/",
+        "to": "backend/",
+        "filter": [
+          "spotifree-backend*"
+        ]
+      }
+    ]
   },
   "devDependencies": {
-    "@eslint/js": "^9.36.0",
-    "@types/react": "^19.1.16",
-    "@types/react-dom": "^19.1.9",
-    "@vitejs/plugin-react": "^5.0.4",
-    "electron": "^38.3.0",
-    "electron-builder": "^26.0.12",
-    "eslint": "^9.36.0",
-    "eslint-plugin-react-hooks": "^5.2.0",
-    "eslint-plugin-react-refresh": "^0.4.22",
-    "globals": "^16.4.0",
-    "vite": "^7.1.7"
+    "@emotion/react": "^11.14.0",
+    "@emotion/styled": "^11.14.1",
+    "@eslint/js": "^10.0.1",
+    "@mui/material": "^9.6.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.8",
+    "globals": "^17.15.0",
+    "lucide-react": "^1.88.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "vite": "^8.4.1"
   }
 }

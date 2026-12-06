@@ -1,11 +1,29 @@
 # spotifree
 
+Docs: [User guide](docs/GUIDE.md) · [Setup](docs/SETUP.md) · [Work done & what's missing](docs/WORK_DONE.md)
+
+## Requirements
+- Node.js 22.12+ (LTS recommended)
+- Python 3.13
+
 ## Installation
 ```
 npm install
-pip install PyInstaller
 pip install -r requirements.txt
 ```
+
+## Development
+- `npm run electron:dev` builds the frontend and starts Electron, which launches `python backend/app.py` itself.
+- Or run the pieces separately: `python backend/app.py` (API on http://127.0.0.1:4444) and `npm run dev` (Vite on http://localhost:5173).
+- `npm run lint` and `python -m pytest backend -q` run the checks.
+
+## Build
+```
+npm run electron:build
+```
+This builds the frontend, packages the backend with PyInstaller (`npm run build:backend` -> `backend/dist/spotifree-backend.exe`), and runs electron-builder. Installers end up in `release/`.
+
+Your library is stored in the Electron user data folder (`%APPDATA%/Spotifree/data` on Windows). Data from older versions in `backend/data` is copied there on first start.
 
 ## What is Spotifree ?
 
