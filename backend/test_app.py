@@ -47,11 +47,11 @@ def test_auth(client, monkeypatch):
 
 
 def test_playlist_lifecycle(client):
-    assert client.get("/playlist/list").json == [{"id": 0, "name": "Liked Songs", "tracks": [], "icon": None}]
+    assert client.get("/playlist/list").json == [{"id": 0, "name": "Liked Songs", "tracks": [], "icon": None, "source": None}]
     assert client.post("/playlist/create", json={"name": "  "}).status_code == 400
     assert client.post("/playlist/create", json={"name": "x" * 101}).status_code == 400
     p = client.post("/playlist/create", json={"name": "Mix"}).json
-    assert p == {"id": 1, "name": "Mix", "tracks": [], "icon": None}
+    assert p == {"id": 1, "name": "Mix", "tracks": [], "icon": None, "source": None}
     assert client.post("/playlist/create", json={"name": "B"}).json["id"] == 2
 
     t = add_track()
@@ -375,3 +375,189 @@ def test_oauth_connect_keeps_account_name(client, monkeypatch):
     assert "AT" not in s.data.decode() and "RT" not in s.data.decode()
     assert appmod.access_token("youtube") == "AT2"  # expired -> refreshed
     assert client.get("/settings").json["accounts"]["youtube"] == "My Channel"  # name survives refresh
+
+
+# --- Round 3 -----------------------------------------------------------------
+
+def fake_fetch(routes):
+    """importers.fetch stand-in: first route whose key is a substring of the url wins; Exceptions are raised."""
+    calls = []
+
+    def fetch(url, **kw):
+        calls.append(url)
+        for key, res in routes.items():
+            if key in url:
+                if isinstance(res, Exception):
+                    raise res
+                return res
+        raise AssertionError(f"unexpected url {url}")
+    return fetch, calls
+
+
+def connect(service, scope=None):
+    tokens = appmod.load_json("oauth.json", {})
+    tokens[service] = {"access_token": "AT", "refresh_token": "RT", "expires_at": time.time() + 3600,
+                       "account": "me", "scope": scope}
+    appmod.save_json("oauth.json", tokens)
+
+
+def fake_downloads(monkeypatch):
+    def ensure(video_id):
+        if video_id == "badbadbad00":
+            raise importers.RemoteError("nope")
+        return next((t for t in appmod.load_tracks() if t["video_id"] == video_id), None) or add_track(video_id)
+    monkeypatch.setattr(appmod, "ensure_track", ensure)
+    monkeypatch.setattr(appmod, "search_first", lambda q: {"A - One": "aaaaaaaaaaa", "B - Two": "bbbbbbbbbbb",
+                                                           "C - Three": "ccccccccccc"}.get(q, "badbadbad00"))
+
+
+def sp_track(artist, name, track_id=None):
+    return {"track": {"id": track_id, "name": name, "artists": [{"name": artist}]}}
+
+
+def test_me_playlists_listing(client, monkeypatch):
+    assert client.get("/me/spotify/playlists").status_code == 400
+    assert client.get("/me/deezer/playlists").status_code == 404
+    connect("spotify", scope="playlist-read-private playlist-read-collaborative user-library-read")
+    fetch, calls = fake_fetch({
+        "/me/tracks?limit=1": {"total": 42},
+        "/me/playlists?limit=50": {"items": [{"id": "p1", "name": "One", "tracks": {"total": 3},
+                                              "images": [{"url": "https://i.scdn.co/image/x"}]}],
+                                   "next": "https://api.spotify.com/v1/me/playlists?offset=50"},
+        "/me/playlists?offset=50": {"items": [None, {"id": "p2", "name": "Two", "items": {"total": 7}, "images": None}],
+                                    "next": None},
+    })
+    monkeypatch.setattr(importers, "fetch", fetch)
+    appmod.create_playlist_named("One", {"service": "spotify", "id": "p1"})
+    r = client.get("/me/spotify/playlists").json
+    assert r["needs_reconnect"] is False
+    assert r["playlists"] == [
+        {"id": "liked", "name": "Liked Songs", "count": 42, "cover": None, "kind": "liked", "imported_playlist_id": None},
+        {"id": "p1", "name": "One", "count": 3, "cover": "https://i.scdn.co/image/x", "kind": "playlist",
+         "imported_playlist_id": 1},
+        {"id": "p2", "name": "Two", "count": 7, "cover": None, "kind": "playlist", "imported_playlist_id": None}]
+    assert "AT" not in json.dumps(r)
+
+    connect("spotify", scope="playlist-read-private")  # old connection: no library scope
+    r = client.get("/me/spotify/playlists").json
+    assert r["needs_reconnect"] is True and [p["id"] for p in r["playlists"]] == ["p1", "p2"]
+
+    connect("youtube")
+    fetch, _ = fake_fetch({
+        "playlistId=LL": importers.RemoteError("nope", 404),
+        "myRating=like": {"pageInfo": {"totalResults": 5}},
+        "pageToken=&": None, "pageToken=T2": None,
+    })
+    pages = {"": {"items": [{"id": "PL1", "snippet": {"title": "Mine", "thumbnails": {"default": {"url": "https://i.ytimg.com/a"}}},
+                             "contentDetails": {"itemCount": 2}}], "nextPageToken": "T2"},
+             "T2": {"items": [{"id": "PL2", "snippet": {"title": "Second"}, "contentDetails": {"itemCount": 0}}]}}
+
+    def yt_fetch(url, **kw):
+        if "/playlists?" in url:
+            return pages[url.split("pageToken=")[1]]
+        return fetch(url, **kw)
+    monkeypatch.setattr(importers, "fetch", yt_fetch)
+    r = client.get("/me/youtube/playlists").json
+    assert r["needs_reconnect"] is False
+    assert [(p["id"], p["count"], p["kind"], p["cover"]) for p in r["playlists"]] == [
+        ("LL", 5, "liked", None), ("PL1", 2, "playlist", "https://i.ytimg.com/a"), ("PL2", 0, "playlist", None)]
+
+
+def test_batch_import_and_reimport(client, monkeypatch):
+    fake_downloads(monkeypatch)
+    assert client.post("/import/batch", json={"items": []}).status_code == 400
+    assert client.post("/import/batch", json={"items": [{"service": "deezer", "id": "x"}]}).status_code == 400
+    assert client.post("/import/batch", json={"items": [{"service": "spotify", "id": "../x"}]}).status_code == 400
+    assert client.post("/import/batch", json={"items": [{"service": "spotify", "id": "p1"}]}).status_code == 400  # not connected
+    connect("spotify", scope="user-library-read")
+    connect("youtube")
+    liked = [sp_track("A", "One"), sp_track("B", "Two", "sp2")]  # no id -> keyed by query
+    routes = {
+        "/v1/me/tracks?limit=50": {"items": liked, "next": None},
+        "/v1/playlists/dw": importers.RemoteError("forbidden", 403),
+        "/v1/playlists/p1": {"name": "Road", "items": {"items": [sp_track("X", "Unknown")], "next": None}},
+        "playlistId=LL": {"items": [{"contentDetails": {"videoId": VID}}]},
+    }
+    monkeypatch.setattr(importers, "fetch", fake_fetch(routes)[0])
+    items = [{"service": "spotify", "id": "liked"}, {"service": "spotify", "id": "dw", "name": "Discover Weekly"},
+             {"service": "spotify", "id": "p1"}, {"service": "youtube", "id": "LL"}]
+    job = wait_job(client, client.post("/import/batch", json={"items": items}).json["job_id"])
+    assert job["status"] == "done" and job["playlist_total"] == 4 and job["playlist_index"] == 4
+    assert job["errors"] == [{"name": "Discover Weekly", "error": importers.SPOTIFY_REFUSED}]
+    assert job["songs_done_all"] == 4 and job["songs_failed_all"] == 1 and job["total"] == 1 and job["done"] == 1
+    liked_id, road_id, ll_id = job["playlist_ids"]
+    p = client.get(f"/playlist/get/{liked_id}").json
+    assert p["name"] == "Spotify Liked Songs" and p["source"] == {"service": "spotify", "id": "liked"}
+    assert [t["video_id"] for t in p["tracks"]] == ["aaaaaaaaaaa", "bbbbbbbbbbb"]
+    assert client.get(f"/playlist/get/{ll_id}").json["source"] == {"service": "youtube", "id": "LL"}
+
+    # re-import with nothing new: no YouTube search, no download (matches cached by Spotify track id)
+    searches, ensured = [], []
+    real_search, real_ensure = appmod.search_first, appmod.ensure_track
+    monkeypatch.setattr(appmod, "search_first", lambda q: searches.append(q) or real_search(q))
+    monkeypatch.setattr(appmod, "ensure_track", lambda v: ensured.append(v) or real_ensure(v))
+    assert {k: v for k, v in appmod.load_json("matches.json", {}).items() if k != "spotify:X - Unknown"} == {
+        "spotify:A - One": "aaaaaaaaaaa", "spotify:sp2": "bbbbbbbbbbb"}
+    wait_job(client, client.post("/import/batch", json={"items": items[:1]}).json["job_id"])
+    assert searches == [] and ensured == []
+
+    # re-import: same playlist, only the new song is searched and appended
+    liked.append(sp_track("C", "Three"))
+    job = wait_job(client, client.post("/import/batch", json={"items": items[:1]}).json["job_id"])
+    assert job["playlist_ids"] == [liked_id] and job["playlist_total"] == 1
+    assert searches == ["C - Three"] and ensured == ["ccccccccccc"]
+    assert [t["video_id"] for t in client.get(f"/playlist/get/{liked_id}").json["tracks"]] == [
+        "aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"]
+    assert len(appmod.load_playlists()) == 4  # Liked Songs + 3 imported, no duplicates
+
+
+def test_url_reimport_matches_batch_source(client, monkeypatch):
+    fake_downloads(monkeypatch)
+    connect("youtube")
+    vids = [VID]
+    monkeypatch.setattr(importers, "youtube_api", lambda pid, tok: ("Mine", [{"video_id": v} for v in vids]))
+    url = "https://www.youtube.com/playlist?list=PL1"
+    first = wait_job(client, client.post("/import", json={"url": url}).json["job_id"])
+    assert first["playlist_total"] == 1 and first["playlist_ids"] == [first["playlist_id"]]
+    vids.append("aaaaaaaaaaa")
+    monkeypatch.setattr(importers, "fetch", lambda *a, **k: None)
+    second = wait_job(client, client.post("/import/batch", json={"items": [{"service": "youtube", "id": "PL1"}]}).json["job_id"])
+    assert second["playlist_id"] == first["playlist_id"]
+    assert [t["video_id"] for t in client.get(f"/playlist/get/{first['playlist_id']}").json["tracks"]] == [VID, "aaaaaaaaaaa"]
+
+
+def test_import_conflict_409(client, monkeypatch):
+    import threading
+    gate = threading.Event()
+    connect("youtube")
+    monkeypatch.setattr(appmod, "ensure_track", lambda v: gate.wait(5) and add_track(v))
+    content = f"https://www.youtube.com/watch?v={VID}\n"
+    job_id = client.post("/import/file", json={"filename": "a.m3u", "content": content}).json["job_id"]
+    for r in (client.post("/import/file", json={"filename": "a.m3u", "content": content}),
+              client.post("/import", json={"url": "https://www.youtube.com/playlist?list=PL1"}),
+              client.post("/import/batch", json={"items": [{"service": "youtube", "id": "LL"}]})):
+        assert r.status_code == 409 and r.json == {"error": "An import is already running"}
+    gate.set()
+    assert wait_job(client, job_id)["status"] == "done"
+    second = client.post("/import/file", json={"filename": "a.m3u", "content": content})
+    assert second.status_code == 200
+    wait_job(client, second.json["job_id"])
+
+
+def test_callback_stores_scope_and_refresh_keeps_it(client, monkeypatch):
+    monkeypatch.setattr(appmod, "BUILTIN", {"spotify_client_id": "sid"})
+    monkeypatch.setattr(importers, "fetch", fake_fetch({"accounts.spotify.com/api/token": {
+        "access_token": "AT", "refresh_token": "RT", "expires_in": 0, "scope": "playlist-read-private user-library-read"}})[0])
+    monkeypatch.setattr(appmod.oauth, "fetch", importers.fetch)
+    monkeypatch.setattr(appmod.oauth, "account_name", lambda svc, tok: "Me")
+    state = client.get("/oauth/spotify/start").json["url"].split("state=")[1].split("&")[0]
+    assert client.get(f"/oauth/spotify/callback?state={state}&code=c").status_code == 200
+    stored = appmod.load_json("oauth.json", {})["spotify"]
+    assert stored["scope"] == "playlist-read-private user-library-read" and stored["account"] == "Me"
+
+    monkeypatch.setattr(appmod.oauth, "refresh", lambda *a: {"access_token": "AT2", "refresh_token": "RT",
+                                                             "expires_at": time.time() + 3600, "scope": None})
+    assert appmod.access_token("spotify") == "AT2"
+    stored = appmod.load_json("oauth.json", {})["spotify"]
+    assert stored["scope"] == "playlist-read-private user-library-read" and stored["account"] == "Me"
+    assert "AT" not in client.get("/settings").data.decode()

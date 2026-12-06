@@ -1,7 +1,8 @@
 """Read playlists from YouTube / Spotify / Deezer links and from exported files.
 
 Every resolver returns (name, items) where each item is {"video_id": str} or
-{"query": "<artist> - <title>"} (to be matched with a YouTube search).
+{"query": "<artist> - <title>", "key": "<service>:<source track id or query>"} (to be matched with a
+YouTube search; `key` caches the match in matches.json).
 """
 import json
 import re
@@ -15,7 +16,11 @@ URL_VIDEO_ID_RE = re.compile(r"(?:[?&]v=|youtu\.be/|/shorts/|/embed/)([A-Za-z0-9
 
 
 class RemoteError(Exception):
-    """A remote service failed (mapped to HTTP 502)."""
+    """A remote service failed (mapped to HTTP 502). `code` = remote HTTP status, if any."""
+
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
 
 
 class ImportInputError(Exception):
@@ -38,7 +43,7 @@ def fetch(url, *, form=None, json_body=None, headers=None, method=None, raw=Fals
             body = r.read()
             final_url = r.geturl()
     except urllib.error.HTTPError as e:
-        raise RemoteError(f"{host} returned HTTP {e.code}: {e.read()[:200].decode(errors='replace')}") from e
+        raise RemoteError(f"{host} returned HTTP {e.code}: {e.read()[:200].decode(errors='replace')}", e.code) from e
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise RemoteError(f"Could not reach {host}: {e}") from e
     if raw:
@@ -84,21 +89,55 @@ def youtube_public(url, playlist_cls):
     return name, [{"video_id": v} for v in ids]
 
 
-def youtube_api(url, token):
-    pid = youtube_playlist_id(url)
+YT_API = "https://www.googleapis.com/youtube/v3"
+
+
+def _yt_pages(url, auth):
+    """All `items` of a paginated YouTube Data API list."""
+    page = ""
+    while True:
+        res = fetch(f"{url}&pageToken={page}", headers=auth)
+        yield from res.get("items", [])
+        page = res.get("nextPageToken")
+        if not page:
+            return
+
+
+def youtube_api(pid, token):
+    """Read a playlist by id with the user's token; "LL" = the user's liked videos."""
     auth = {"Authorization": f"Bearer {token}"}
-    api = "https://www.googleapis.com/youtube/v3"
-    meta = fetch(f"{api}/playlists?part=snippet&id={pid}", headers=auth)
+    items_url = f"{YT_API}/playlistItems?part=contentDetails&maxResults=50&playlistId={pid}"
+    if pid == "LL":
+        try:
+            ids = [i["contentDetails"]["videoId"] for i in _yt_pages(items_url, auth)]
+        except RemoteError:  # LL is not readable for every account: the rating list is
+            ids = [i["id"] for i in _yt_pages(f"{YT_API}/videos?part=id&myRating=like&maxResults=50", auth)]
+        return "YouTube Liked videos", [{"video_id": v} for v in ids]
+    meta = fetch(f"{YT_API}/playlists?part=snippet&id={pid}", headers=auth)
     if not meta.get("items"):
         raise RemoteError("YouTube playlist not found")
     name = meta["items"][0]["snippet"]["title"]
-    items, page = [], ""
-    while True:
-        res = fetch(f"{api}/playlistItems?part=contentDetails&maxResults=50&playlistId={pid}&pageToken={page}", headers=auth)
-        items += [{"video_id": i["contentDetails"]["videoId"]} for i in res.get("items", [])]
-        page = res.get("nextPageToken")
-        if not page:
-            return name, items
+    return name, [{"video_id": i["contentDetails"]["videoId"]} for i in _yt_pages(items_url, auth)]
+
+
+def youtube_my_playlists(token):
+    """The user's liked list then all their playlists, as listing entries."""
+    auth = {"Authorization": f"Bearer {token}"}
+    liked_count = None
+    for url in (f"{YT_API}/playlistItems?part=id&maxResults=1&playlistId=LL",
+                f"{YT_API}/videos?part=id&myRating=like&maxResults=1"):
+        try:
+            liked_count = fetch(url, headers=auth).get("pageInfo", {}).get("totalResults")
+            break
+        except RemoteError:
+            pass
+    out = [{"id": "LL", "name": "Liked videos", "count": liked_count, "cover": None, "kind": "liked"}]
+    for p in _yt_pages(f"{YT_API}/playlists?part=snippet,contentDetails&mine=true&maxResults=50", auth):
+        thumbs = p["snippet"].get("thumbnails") or {}
+        out.append({"id": p["id"], "name": p["snippet"].get("title") or "", "kind": "playlist",
+                    "count": (p.get("contentDetails") or {}).get("itemCount"),
+                    "cover": (thumbs.get("medium") or thumbs.get("default") or {}).get("url")})
+    return out
 
 
 # --- Spotify ---------------------------------------------------------------
@@ -140,44 +179,95 @@ def spotify_public(url):
         raise RemoteError("No tracks found on the Spotify embed page")
     owner, tracks = found
     name = owner.get("name") or owner.get("title") or f"Spotify {pid}"
-    return name, [{"query": query_of(t.get("subtitle"), t["title"])} for t in tracks]
-
-
-def spotify_api(url, token):
-    pid = spotify_playlist_id(url)
-    auth = {"Authorization": f"Bearer {token}"}
-    data = fetch(f"https://api.spotify.com/v1/playlists/{pid}", headers=auth)
-    name = data.get("name") or f"Spotify {pid}"
-    # Spotify renamed tracks->items (and item.track->item.item) in 2025; accept both shapes.
-    page = data.get("tracks") or data.get("items") or {}
     items = []
-    while True:
-        for entry in page.get("items", []):
-            t = entry.get("track") or entry.get("item")
-            if t and t.get("name"):
-                artist = ", ".join(a["name"] for a in t.get("artists", []))
-                items.append({"query": query_of(artist, t["name"])})
-        if not page.get("next"):
-            return name, items
-        page = fetch(page["next"], headers=auth)
+    for t in tracks:
+        q = query_of(t.get("subtitle"), t["title"])
+        uri = str(t.get("uri") or "")  # embed may carry spotify:track:<id>; else key on the query
+        items.append({"query": q, "key": "spotify:" + (uri.split(":")[-1] if uri.startswith("spotify:track:") else q)})
+    return name, items
+
+
+SP_API = "https://api.spotify.com/v1"
+SPOTIFY_REFUSED = "Spotify doesn't let apps read this playlist (Spotify-made playlists like Discover Weekly)"
+
+
+def _sp_pages(url, auth):
+    """All `items` of a paginated Spotify list (follows `next`)."""
+    while url:
+        res = fetch(url, headers=auth)
+        yield from (i for i in res.get("items", []) if i)
+        url = res.get("next")
+
+
+def _spotify_queries(entries):
+    items = []
+    for entry in entries:
+        t = entry.get("track") or entry.get("item")
+        if t and t.get("name"):
+            artist = ", ".join(a["name"] for a in t.get("artists", []))
+            q = query_of(artist, t["name"])
+            items.append({"query": q, "key": f"spotify:{t.get('id') or q}"})
+    return items
+
+
+def spotify_api(pid, token):
+    """Read a playlist by id with the user's token; "liked" = the user's Liked Songs."""
+    auth = {"Authorization": f"Bearer {token}"}
+    if pid == "liked":
+        return "Spotify Liked Songs", _spotify_queries(_sp_pages(f"{SP_API}/me/tracks?limit=50", auth))
+    try:
+        data = fetch(f"{SP_API}/playlists/{pid}", headers=auth)
+        # Spotify renamed tracks->items (and item.track->item.item) in 2025; accept both shapes.
+        page = data.get("tracks") or data.get("items")
+        if page is None:  # items are withheld for playlists the app may not read
+            raise RemoteError(SPOTIFY_REFUSED)
+        entries = list(page.get("items", []))
+        if page.get("next"):
+            entries += _sp_pages(page["next"], auth)
+    except RemoteError as e:
+        if e.code in (403, 404):
+            raise RemoteError(SPOTIFY_REFUSED, e.code) from e
+        raise
+    return data.get("name") or f"Spotify {pid}", _spotify_queries(entries)
+
+
+def spotify_my_playlists(token, with_liked):
+    """Liked Songs (if the scope allows) then all the user's playlists, as listing entries."""
+    auth = {"Authorization": f"Bearer {token}"}
+    out = []
+    if with_liked:
+        total = fetch(f"{SP_API}/me/tracks?limit=1", headers=auth).get("total")
+        out.append({"id": "liked", "name": "Liked Songs", "count": total, "cover": None, "kind": "liked"})
+    for p in _sp_pages(f"{SP_API}/me/playlists?limit=50", auth):
+        images = p.get("images") or []
+        out.append({"id": p["id"], "name": p.get("name") or "", "kind": "playlist",
+                    "count": (p.get("tracks") or p.get("items") or {}).get("total"),
+                    "cover": images[0].get("url") if images else None})
+    return out
 
 
 # --- Deezer ----------------------------------------------------------------
 
-def deezer_public(url):
+def deezer_playlist_id(url):
     if urllib.parse.urlsplit(url).hostname in ("deezer.page.link", "link.deezer.com"):
         _, url = fetch(url, raw=True)  # short link: follow redirects to the real playlist URL
     m = re.search(r"/playlist/(\d+)", urllib.parse.urlsplit(url).path)
     if not m:
         raise ImportInputError("Deezer link is not a playlist")
-    data = fetch(f"https://api.deezer.com/playlist/{m.group(1)}")
+    return m.group(1)
+
+
+def deezer_public(pid):
+    data = fetch(f"https://api.deezer.com/playlist/{pid}")
     if "error" in data:
         raise RemoteError(f"Deezer: {data['error'].get('message', 'playlist not found')}")
     page, items = data.get("tracks", {}), []
     while True:
-        items += [{"query": query_of(t.get("artist", {}).get("name"), t["title"])} for t in page.get("data", [])]
+        for t in page.get("data", []):
+            q = query_of(t.get("artist", {}).get("name"), t["title"])
+            items.append({"query": q, "key": f"deezer:{t.get('id') or q}"})
         if not page.get("next"):
-            return data.get("title") or f"Deezer {m.group(1)}", items
+            return data.get("title") or f"Deezer {pid}", items
         page = fetch(page["next"])
 
 

@@ -108,6 +108,7 @@ def load_json(name, default):
             data.insert(0, {"id": 0, "name": "Liked Songs", "tracks": []})
         for p in data:
             p.setdefault("icon", None)
+            p.setdefault("source", None)  # round-1 imports stored no source: they stay null
     return data
 
 
@@ -392,10 +393,10 @@ def get_playlist(playlist_id):
     return jsonify({**p, "tracks": [by_id[i] for i in p["tracks"] if i in by_id]})
 
 
-def create_playlist_named(name):
+def create_playlist_named(name, source=None):
     with LOCK:
         playlists = load_playlists()
-        p = {"id": next_id(playlists), "name": name, "tracks": [], "icon": None}
+        p = {"id": next_id(playlists), "name": name, "tracks": [], "icon": None, "source": source}
         playlists.append(p)
         save_json("playlists.json", playlists)
         return p
@@ -728,39 +729,84 @@ def export_youtube(playlist_id):
 
 # --- Import ------------------------------------------------------------------
 
-def run_import(job, resolve):
-    try:
-        name, items = resolve()
-        job["total"] = len(items)
-        playlist_id = create_playlist_named(name[:100].strip() or "Imported playlist")["id"]
-        job["playlist_id"] = playlist_id
-        for item in items:
-            label = item.get("video_id") or item.get("query")
-            try:
-                track = ensure_track(item.get("video_id") or search_first(item["query"]))
+IMPORT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def import_into(job, name, items, source):
+    """Append items to the playlist imported from `source` (created if new), skipping songs already in it."""
+    job.update(current_name=name, total=len(items), done=0, failed=[])
+    with LOCK:
+        p = next((p for p in load_playlists() if source and p["source"] == source), None)
+        if p is None:
+            p = create_playlist_named(name[:100].strip() or "Imported playlist", source)
+        by_id = {t["id"]: t for t in load_tracks()}
+        have = {by_id[i].get("video_id") for i in p["tracks"] if i in by_id}
+        matches = load_json("matches.json", {})  # "<service>:<source track id>" -> matched video_id
+    playlist_id = job["playlist_id"] = p["id"]
+    if playlist_id not in job["playlist_ids"]:
+        job["playlist_ids"].append(playlist_id)
+    for item in items:
+        label = item.get("video_id") or item.get("query")
+        try:
+            video_id = item.get("video_id") or matches.get(item.get("key"))
+            if not video_id:
+                video_id = search_first(item["query"])
+            if item.get("key") and matches.get(item["key"]) != video_id:
+                matches[item["key"]] = video_id
+                with LOCK:
+                    saved = load_json("matches.json", {})
+                    saved[item["key"]] = video_id
+                    save_json("matches.json", saved)
+            if video_id not in have:
+                track = ensure_track(video_id)
                 with LOCK:
                     playlists = load_playlists()
                     p = find_playlist(playlists, playlist_id)
                     if track["id"] not in p["tracks"]:
                         p["tracks"].append(track["id"])
                         save_json("playlists.json", playlists)
-            except ApiError as e:
-                if e.status == 404:  # playlist deleted while importing
-                    raise
-                job["failed"].append(label)
-            except RemoteError:
-                job["failed"].append(label)
-            job["done"] += 1
-        job["status"] = "done"
-    except Exception as e:
-        job["status"], job["error"] = "error", str(e)
+                have.add(video_id)
+        except ApiError as e:
+            if e.status == 404:  # playlist deleted while importing
+                raise
+            job["failed"].append(label)
+            job["songs_failed_all"] += 1
+        except RemoteError:
+            job["failed"].append(label)
+            job["songs_failed_all"] += 1
+        job["done"] += 1
+        job["songs_done_all"] += 1
 
 
-def start_job(resolve):
-    job_id = generate_random_id()
-    JOBS[job_id] = {"status": "running", "done": 0, "total": 0, "failed": [], "playlist_id": None, "error": None}
-    threading.Thread(target=run_import, args=(JOBS[job_id], resolve), daemon=True).start()
+def run_import(job, steps):
+    """steps: [(label, resolve)] where resolve() -> (name, items, source). Single imports fail the job;
+    batch imports record the error for that playlist and go on with the next."""
+    for index, (label, resolve) in enumerate(steps, start=1):
+        job.update(playlist_index=index, current_name=None, done=0, total=0, failed=[])
+        try:
+            import_into(job, *resolve())
+        except Exception as e:
+            if len(steps) == 1:
+                job["status"], job["error"] = "error", str(e)
+                return
+            job["errors"].append({"name": job["current_name"] or label, "error": str(e)})
+    job["status"] = "done"
+
+
+def start_job(steps):
+    with LOCK:
+        if any(j["status"] == "running" for j in JOBS.values()):
+            raise ApiError(409, "An import is already running")
+        job_id = generate_random_id()
+        JOBS[job_id] = {"status": "running", "done": 0, "total": 0, "failed": [], "playlist_id": None, "error": None,
+                        "playlist_index": 1, "playlist_total": len(steps), "current_name": None, "playlist_ids": [],
+                        "errors": [], "songs_done_all": 0, "songs_failed_all": 0}
+    threading.Thread(target=run_import, args=(JOBS[job_id], steps), daemon=True).start()
     return jsonify({"job_id": job_id})
+
+
+def source_of(service, pid):
+    return {"service": service, "id": pid}
 
 
 @app.post("/import")
@@ -774,12 +820,17 @@ def import_url():
 
     def resolve():
         if service == "youtube":
-            return importers.youtube_api(url, token) if token else importers.youtube_public(url, Playlist)
-        if service == "spotify":
-            return importers.spotify_api(url, token) if token else importers.spotify_public(url)
-        return importers.deezer_public(url)
+            pid = importers.youtube_playlist_id(url)
+            res = importers.youtube_api(pid, token) if token else importers.youtube_public(url, Playlist)
+        elif service == "spotify":
+            pid = importers.spotify_playlist_id(url)
+            res = importers.spotify_api(pid, token) if token else importers.spotify_public(url)
+        else:
+            pid = importers.deezer_playlist_id(url)
+            res = importers.deezer_public(pid)
+        return (*res, source_of(service, pid))
 
-    return start_job(resolve)
+    return start_job([(url, resolve)])
 
 
 @app.post("/import/file")
@@ -788,7 +839,35 @@ def import_file():
     if not isinstance(data.get("content"), str):
         raise ApiError(400, "'content' must be the file text")
     parsed = importers.parse_file(str(data.get("filename") or ""), data["content"])
-    return start_job(lambda: parsed)
+    return start_job([(parsed[0], lambda: (*parsed, None))])
+
+
+def batch_resolver(service, pid):
+    def resolve():
+        token = access_token(service)
+        if not token:
+            raise RemoteError(f"{service.capitalize()} is no longer connected")
+        reader = importers.youtube_api if service == "youtube" else importers.spotify_api
+        return (*reader(pid, token), source_of(service, pid))
+    return resolve
+
+
+@app.post("/import/batch")
+def import_batch():
+    items = body().get("items")
+    if not isinstance(items, list) or not 1 <= len(items) <= 50:
+        raise ApiError(400, "'items' must be a list of 1 to 50 playlists")
+    steps = []
+    for item in items:
+        if not isinstance(item, dict) or item.get("service") not in SERVICES \
+                or not isinstance(item.get("id"), str) or not IMPORT_ID_RE.match(item["id"]):
+            raise ApiError(400, "Each item needs a service (youtube or spotify) and a valid playlist id")
+        if item["service"] not in load_json("oauth.json", {}):
+            raise ApiError(400, f"Connect {item['service'].capitalize()} in settings first")
+        name = item.get("name")  # optional display name, used in per-playlist errors
+        label = name.strip()[:100] if isinstance(name, str) and name.strip() else item["id"]
+        steps.append((label, batch_resolver(item["service"], item["id"])))
+    return start_job(steps)
 
 
 @app.get("/import/<job_id>")
@@ -796,6 +875,24 @@ def import_status(job_id):
     if job_id not in JOBS:
         raise ApiError(404, "Unknown import job")
     return jsonify(JOBS[job_id])
+
+
+@app.get("/me/<service>/playlists")
+def my_playlists(service):
+    check_service(service)
+    token = access_token(service)
+    if not token:
+        raise ApiError(400, f"Connect {service.capitalize()} in settings first")
+    needs_reconnect = False
+    if service == "youtube":
+        found = importers.youtube_my_playlists(token)
+    else:
+        scope = (load_json("oauth.json", {}).get("spotify") or {}).get("scope") or ""
+        needs_reconnect = "user-library-read" not in scope.split()
+        found = importers.spotify_my_playlists(token, with_liked=not needs_reconnect)
+    imported = {(p["source"]["service"], p["source"]["id"]): p["id"] for p in load_playlists() if p["source"]}
+    return jsonify({"playlists": [{**p, "imported_playlist_id": imported.get((service, p["id"]))} for p in found],
+                    "needs_reconnect": needs_reconnect})
 
 
 # --- Settings & OAuth --------------------------------------------------------
@@ -857,7 +954,9 @@ def access_token(service):
             return tok["access_token"]
         if not tok.get("refresh_token"):
             return None
-        tokens[service] = {**oauth.refresh(service, oauth_creds(service), tok["refresh_token"]), "account": tok.get("account")}
+        new = oauth.refresh(service, oauth_creds(service), tok["refresh_token"])
+        # keep stored extras (account, scope); a refresh that returns a new scope wins
+        tokens[service] = {**tok, **{k: v for k, v in new.items() if v is not None}}
         save_json("oauth.json", tokens)
         return tokens[service]["access_token"]
 

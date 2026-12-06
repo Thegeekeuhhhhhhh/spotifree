@@ -23,7 +23,7 @@ PROVIDERS = {
     "spotify": {
         "auth": "https://accounts.spotify.com/authorize",
         "token": "https://accounts.spotify.com/api/token",
-        "scope": "playlist-read-private playlist-read-collaborative",
+        "scope": "playlist-read-private playlist-read-collaborative user-library-read",
         "client_id": "spotify_client_id",
         "client_secret": None,
         "extra": {},
@@ -66,6 +66,7 @@ def _token_request(service, settings, form):
         "access_token": res["access_token"],
         "refresh_token": res.get("refresh_token"),
         "expires_at": time.time() + int(res.get("expires_in", 3600)),
+        "scope": res.get("scope"),  # granted scope (may be narrower than requested)
     }
 
 
