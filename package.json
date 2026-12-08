@@ -46,6 +46,9 @@
       ],
       "icon": "build/icon.png"
     },
+    "portable": {
+      "artifactName": "${productName}-${version}-portable.${ext}"
+    },
     "mac": {
       "target": "dmg",
       "icon": "build/icon.png",

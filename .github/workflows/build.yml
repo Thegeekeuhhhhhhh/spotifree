@@ -21,20 +21,20 @@ jobs:
         include:
           - name: windows
             os: windows-latest
-            files: release/*.exe
+            file1: release/*Setup*.exe
+            file2: release/*-portable.exe
           - name: linux
             os: ubuntu-latest
             test: true
-            files: |
-              release/*.AppImage
-              release/*.deb
+            file1: release/*.AppImage
+            file2: release/*.deb
           - name: macos-arm64
             os: macos-latest
-            files: release/*.dmg
+            file1: release/*.dmg
           # last Intel macOS image on GitHub-hosted runners
           - name: macos-x64
             os: macos-15-intel
-            files: release/*.dmg
+            file1: release/*.dmg
 
     steps:
     - uses: actions/checkout@v7
@@ -76,11 +76,20 @@ jobs:
         SPOTIFREE_SPOTIFY_CLIENT_ID: ${{ secrets.SPOTIFREE_SPOTIFY_CLIENT_ID }}
         CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
-    - name: Upload artifacts
+    # archive: false uploads the installer itself instead of a zip, one file per step
+    - name: Upload installer
       uses: actions/upload-artifact@v7
       with:
-        name: spotifree-${{ matrix.name }}
-        path: ${{ matrix.files }}
+        path: ${{ matrix.file1 }}
+        archive: false
+        if-no-files-found: error
+
+    - name: Upload second installer
+      if: matrix.file2
+      uses: actions/upload-artifact@v7
+      with:
+        path: ${{ matrix.file2 }}
+        archive: false
         if-no-files-found: error
 
   release:
@@ -95,7 +104,6 @@ jobs:
     - name: Download all builds
       uses: actions/download-artifact@v8
       with:
-        pattern: spotifree-*
         path: release
         merge-multiple: true
 
